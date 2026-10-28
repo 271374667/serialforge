@@ -193,3 +193,7 @@ context、status、sent、raw_frames、cause。未完成 result() 抛 CommandNot
 Spec 的默认 count=-1、parser/until/error_pattern=""、total_timeout_s=-1.0、result_type=str。
 SINGLE 为真实默认模式；响应和 STREAM 的 pattern 必填，NO_REPLY 显式模式，事件 pattern 必填。
 Spec 和兼容声明 frozen=True、eq=False，add 不复制，不按 name 路由；库不含具体业务命令。
+
+## 多型号迁移目标（0013）
+
+最终顶层为 `SerialForge, DeviceModel, Spec, Message, MessageCategory, DeviceInfo, CommandStatus, ConnectionState, ResponseMode, Correlation, ScanMode, SerialForgeError` 共 12 个名字。旧过渡入口继续保留；`DeviceModel` 新增后实际过渡导出为 20 个。型号持有命令和传输配置，通过 `forge.add_device(model)` 注册。门面旧 `configure/add/remove/set_init_sequence` 及扫描字段重载将直接移除。

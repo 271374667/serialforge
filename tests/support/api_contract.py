@@ -92,5 +92,10 @@ def public_snapshot() -> dict[str, Any]:
             value = getattr(module, name)
             if inspect.isclass(value):
                 classes[f"{module.__name__}.{name}"] = class_contract(value)
+    result["target_serialforge"] = [
+        "SerialForge", "DeviceModel", "Spec", "Message", "MessageCategory",
+        "DeviceInfo", "CommandStatus", "ConnectionState", "ResponseMode",
+        "Correlation", "ScanMode", "SerialForgeError",
+    ]
     result["classes"] = classes
     return result

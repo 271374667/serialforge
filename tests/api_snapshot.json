@@ -1605,5 +1605,19 @@
       "signals": {},
       "attributes": {}
     }
-  }
+  },
+  "target_serialforge": [
+    "SerialForge",
+    "DeviceModel",
+    "Spec",
+    "Message",
+    "MessageCategory",
+    "DeviceInfo",
+    "CommandStatus",
+    "ConnectionState",
+    "ResponseMode",
+    "Correlation",
+    "ScanMode",
+    "SerialForgeError"
+  ]
 }
