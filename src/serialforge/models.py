@@ -496,6 +496,7 @@ class DeviceInfo:
     baudrate: int | None = None
     response: bytes | str | None = None
     elapsed_s: float | None = None
+    model_name: str | None = None
 
 
 @dataclass(frozen=True)

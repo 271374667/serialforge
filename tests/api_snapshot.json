@@ -1,6 +1,7 @@
 {
   "serialforge": [
     "SerialForge",
+    "DeviceModel",
     "Spec",
     "Message",
     "MessageCategory",
@@ -65,6 +66,20 @@
     "CommandParseError",
     "DeviceCommandError",
     "CommandNotReadyError"
+  ],
+  "target_serialforge": [
+    "SerialForge",
+    "DeviceModel",
+    "Spec",
+    "Message",
+    "MessageCategory",
+    "DeviceInfo",
+    "CommandStatus",
+    "ConnectionState",
+    "ResponseMode",
+    "Correlation",
+    "ScanMode",
+    "SerialForgeError"
   ],
   "classes": {
     "serialforge.SerialForge": {
@@ -133,6 +148,38 @@
         "raw_sent": "Signal(bytes)",
         "connection_state_changed": "Signal(object)"
       },
+      "attributes": {}
+    },
+    "serialforge.DeviceModel": {
+      "overloads": {
+        "add": [
+          "(self, spec: 'Spec[T]', /) -> 'Spec[T]'",
+          "(self, spec: 'CommandSpec | EventSpec', /) -> 'CommandSpec | EventSpec'",
+          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', **options: 'Any') -> 'Spec[T]'",
+          "(self, request: 'str', pattern: 'str', **options: 'Any') -> 'Spec[str]'",
+          "(self, request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'",
+          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
+          "(self, request: 'str', *, mode: 'Literal[ResponseMode.NO_REPLY]', name: 'str' = '', idempotent: 'bool' = False) -> 'Spec[Any]'",
+          "(self, *, pattern: 'str', result_type: 'type[T]', name: 'str' = '', parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
+          "(self, *, pattern: 'str', name: 'str' = '', parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'"
+        ]
+      },
+      "methods": {
+        "__init__": "(self, name: 'str', *, profile: 'DeviceProfile | None' = None, commands: 'Sequence[CommandSpec | EventSpec]' = (), init_sequence: 'Sequence[CommandSpec | str]' = (), **fields: 'Any') -> 'None'",
+        "add": "(self, *args: 'Any', **options: 'Any') -> 'CommandSpec | EventSpec'",
+        "remove": "(self, spec: 'CommandSpec | EventSpec', /) -> 'None'",
+        "set_init_sequence": "(self, items: 'Sequence[CommandSpec | str]') -> 'None'",
+        "get": "(self, name: 'str') -> 'CommandSpec | EventSpec | None'"
+      },
+      "properties": {
+        "name": "(self) -> 'str'",
+        "profile": "(self) -> 'DeviceProfile'",
+        "sealed": "(self) -> 'bool'",
+        "commands": "(self) -> 'tuple[CommandSpec, ...]'",
+        "events": "(self) -> 'tuple[EventSpec | Spec[Any], ...]'",
+        "init_sequence": "(self) -> 'tuple[CommandSpec | str, ...]'"
+      },
+      "signals": {},
       "attributes": {}
     },
     "serialforge.Spec": {
@@ -708,7 +755,7 @@
     "serialforge.DeviceInfo": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, port: 'str', vid: 'int | None' = None, pid: 'int | None' = None, serial_number: 'str | None' = None, location: 'str | None' = None, description: 'str | None' = None, baudrate: 'int | None' = None, response: 'bytes | str | None' = None, elapsed_s: 'float | None' = None) -> None"
+        "__init__": "(self, port: 'str', vid: 'int | None' = None, pid: 'int | None' = None, serial_number: 'str | None' = None, location: 'str | None' = None, description: 'str | None' = None, baudrate: 'int | None' = None, response: 'bytes | str | None' = None, elapsed_s: 'float | None' = None, model_name: 'str | None' = None) -> None"
       },
       "properties": {},
       "signals": {},
@@ -756,6 +803,11 @@
         {
           "name": "elapsed_s",
           "type": "float | None",
+          "kw_only": false
+        },
+        {
+          "name": "model_name",
+          "type": "str | None",
           "kw_only": false
         }
       ]
@@ -1605,19 +1657,5 @@
       "signals": {},
       "attributes": {}
     }
-  },
-  "target_serialforge": [
-    "SerialForge",
-    "DeviceModel",
-    "Spec",
-    "Message",
-    "MessageCategory",
-    "DeviceInfo",
-    "CommandStatus",
-    "ConnectionState",
-    "ResponseMode",
-    "Correlation",
-    "ScanMode",
-    "SerialForgeError"
-  ]
+  }
 }

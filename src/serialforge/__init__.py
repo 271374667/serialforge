@@ -18,6 +18,7 @@ except PackageNotFoundError:
     __version__ = "1.0.0"
 
 from serialforge.connection import SerialHandler
+from serialforge.connection.device_model import DeviceModel
 from serialforge.connection.serial_forge import SerialForge
 from serialforge.discovery import DeviceFinder
 from serialforge.enums import (
@@ -43,6 +44,7 @@ from serialforge.spec import Spec
 
 __all__ = [
     "SerialForge",
+    "DeviceModel",
     "Spec",
     "Message",
     "MessageCategory",

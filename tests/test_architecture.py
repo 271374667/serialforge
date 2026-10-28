@@ -10,6 +10,7 @@ ROOT = Path(__file__).parents[1]
 SRC = Path(serialforge.__file__).parent
 TOP_LEVEL_API = {
     "SerialForge",
+    "DeviceModel",
     "Spec",
     "Message",
     "MessageCategory",
