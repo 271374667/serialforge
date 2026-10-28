@@ -175,3 +175,41 @@ def test_model_cache_isolation_and_legacy_fallback(tmp_path: Path) -> None:
 def test_invalid_model_budget_fails(seconds: float) -> None:
     with pytest.raises(ConfigError):
         RuntimeConfig(probe_model_timeout_s=seconds)
+
+
+@pytest.mark.parametrize("path", ["automatic", "named", "list", "unprobed", "async"])
+def test_connection_paths_resolve_and_activate_matching_model(forge: SerialForge, path: str) -> None:
+    forge.add_device(make_model("a"))
+    b = forge.add_device(make_model("b", "B?", "B"))
+    read = b.add("READ?", "VALUE")
+    b.set_init_sequence([read])
+    backend = FakeBackend([SimulatedDevice(None, None, port="CONNECT", baudrate=9600,
+                           responses={b"B?\r\n": b"B\r\n", b"READ?\r\n": b"VALUE\r\n"})])
+    with use_fake_backend(backend):
+        if path == "automatic":
+            forge.connect_sync()
+        elif path == "named":
+            forge.connect_sync(model="b")
+        elif path == "list":
+            forge.connect_sync(forge.scan_sync())
+        elif path == "unprobed":
+            forge.connect_sync(forge.list_devices())
+        else:
+            call = forge.connect_async(model="b")
+            assert call._done_event.wait(3)
+            assert call.result().model_name == "b"
+        assert forge.model_name == "b"
+        assert forge.send_sync(read).spec is read
+        assert backend.transports[-1].write_count == 2  # init + explicit read
+
+
+def test_connect_selection_errors_are_synchronous(forge: SerialForge) -> None:
+    forge.add_device(make_model("a"))
+    with pytest.raises(ConfigError):
+        forge.connect_sync(DeviceInfo("X"), model="a")
+    with pytest.raises(ConfigError):
+        forge.connect_async(DeviceInfo("X"), model="a")
+    with pytest.raises(ConfigError):
+        forge.connect_sync(model="unknown")
+    with pytest.raises(ConfigError):
+        forge.connect_sync(DeviceInfo("X", model_name="unknown"))

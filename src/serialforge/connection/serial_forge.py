@@ -145,6 +145,8 @@ class SerialForge(QObject):
         self._finder: DeviceFinder | None = None
         self._scanning: bool = False
         self._connecting: bool = False
+        self._connect_owner: threading.Thread | None = None
+        self._connect_cancel: threading.Event = threading.Event()
         self._submitting: int = 0
         self._scan_done: threading.Event = threading.Event()
         self._scan_done.set()
@@ -583,6 +585,19 @@ class SerialForge(QObject):
                 not in (ConnectionState.DISCONNECTED, ConnectionState.FAILED)
             ):
                 raise ConfigError("scan requires a disconnected idle facade")
+            self._scanning = True
+        try:
+            return self._discover_models(models, mode, port, cancel_event)
+        finally:
+            with self._lock:
+                self._scanning = False
+
+    def _discover_models(
+        self, models: tuple[DeviceModel, ...], mode: ScanMode, port: str,
+        cancel_event: threading.Event | None,
+    ) -> list[DeviceInfo]:
+        """Share bounded discovery between explicit scans and connections."""
+        with self._lock:
             finder = DeviceFinder(models={item.name: item.profile for item in models}, runtime=self._runtime)
             finder._preserve_cancel = True
             finder._raw_received = self._on_raw_receive
@@ -590,7 +605,6 @@ class SerialForge(QObject):
             finder._raw_sent = self._on_raw_sent
             self._finder = finder
             self._receive_splitters.clear()
-            self._scanning = True
             self._scan_done.clear()
         if cancel_event is not None and cancel_event.is_set():
             finder.cancel()
@@ -600,7 +614,6 @@ class SerialForge(QObject):
             with self._lock:
                 self._receive_splitters.clear()
                 self._probe_framings.clear()
-                self._scanning = False
                 self._finder = None
                 self._scan_done.set()
 
@@ -645,6 +658,8 @@ class SerialForge(QObject):
                 keeps its first entry; None or an empty list discovers
                 devices automatically using the saved configuration.
         """
+        if target is not None and model is not None:
+            raise ConfigError("model and target are mutually exclusive")
         self._connect_request(normalize_connect_target(target), model=model)
 
     def connect_async(
@@ -665,6 +680,8 @@ class SerialForge(QObject):
                 None or an empty list discovers automatically.
         """
         resolved = normalize_connect_target(target)
+        if target is not None and model is not None:
+            raise ConfigError("model and target are mutually exclusive")
         with self._lock:
             self._select_models(model)
             if (
@@ -746,24 +763,40 @@ class SerialForge(QObject):
                 or (self._async_connect_active and not async_worker)
             ):
                 raise ConfigError("scan or connection is already active")
+            if target is not None and target.model_name is not None and target.model_name not in self._models:
+                raise ConfigError("target model is not registered")
             self._connecting = True
-        if cancel_event is not None and cancel_event.is_set():
-            with self._lock:
-                self._connecting = False
-            raise SerialForgeError("connection attempt was cancelled")
+            self._connect_owner = threading.current_thread()
+            self._connect_cancel = cancel_event if cancel_event is not None else threading.Event()
         try:
             self.disconnect()
-            if cancel_event is not None and cancel_event.is_set():
+            if self._connect_cancel.is_set():
                 raise SerialForgeError("connection attempt was cancelled")
-            selected = self._models.get(target.model_name) if target is not None and target.model_name else models[0]
+            with self._lock:
+                if target is not None and target.model_name is not None:
+                    selected = self._models[target.model_name]
+                    selected._seal()
+                else:
+                    for candidate in models:
+                        candidate._seal()
+                    selected = None
             if selected is None:
-                raise ConfigError("target model is not registered")
+                found = self._discover_models(models, ScanMode.FIRST_MATCH,
+                    target.port if target is not None else "", self._connect_cancel)
+                if not found:
+                    raise SerialForgeError("no matching device found")
+                target = found[0]
+                assert target.model_name is not None
+                selected = self._models[target.model_name]
+            if self._connect_cancel.is_set():
+                raise SerialForgeError("connection attempt was cancelled")
             self._activate_model(selected)
             core = self._require_core()
             core.connect(target)
         finally:
             with self._lock:
                 self._connecting = False
+                self._connect_owner = None
         device = getattr(core._worker, "_device", None)
         if isinstance(device, DeviceInfo):
             return device
@@ -773,6 +806,8 @@ class SerialForge(QObject):
 
     def _cancel_pending_connect(self) -> None:
         """Stop a pending connection attempt from another thread."""
+        self._connect_cancel.set()
+        self.cancel_scan()
         core = self._core
         if core is not None:
             core.disconnect()
@@ -785,6 +820,8 @@ class SerialForge(QObject):
         """
         current = threading.current_thread()
         with self._lock:
+            if self._connecting and self._connect_owner is not None and current is not self._connect_owner:
+                self._connect_cancel.set()
             scan_call = self._async_scan
             connect_call = self._async_connect
         self.cancel_scan()
