@@ -118,6 +118,8 @@ class CommandCall(CommandTicket, Generic[T]):
             sent=result.sent,
             elapsed_s=result.elapsed_s,
             error_message=result.error_message or "",
+            completion_reason=result.completion_reason,
+            complete=result.complete,
         )
         with self._lock:
             if self._result is not None:
@@ -196,6 +198,20 @@ class CommandCall(CommandTicket, Generic[T]):
         with self._lock:
             if self._exception is not None:
                 raise self._exception
+            if self._result is None:
+                raise CommandNotReadyError("command has not completed")
+            return self._result
+
+    def terminal_result(self) -> Message[T]:
+        """Return the saved success or failure, including partial data.
+
+        This query never blocks or changes result()'s failure behavior. The
+        returned Message is shared with successful callbacks and errors.
+
+        Raises:
+            CommandNotReadyError: Execution has not completed yet.
+        """
+        with self._lock:
             if self._result is None:
                 raise CommandNotReadyError("command has not completed")
             return self._result

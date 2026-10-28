@@ -39,6 +39,7 @@ from serialforge.enums import (
     Correlation,
     FramingMode,
     MessageCategory,
+    MultiCompletion,
     ResponseMode,
     ScanMode,
     SendRoute,
@@ -205,6 +206,8 @@ class SerialForge(QObject):
                 ),
                 elapsed_s=result.elapsed_s,
                 error_message=result.error_message or "",
+                completion_reason=result.completion_reason,
+                complete=result.complete,
             )
         self._publish(message)
 
@@ -499,6 +502,7 @@ class SerialForge(QObject):
         idle_timeout_s: float = 0.3,
         total_timeout_s: float = -1.0,
         idempotent: bool = False,
+        completion: MultiCompletion = MultiCompletion.LEGACY,
         parser: Callable[[str], str] | Literal[""] = "",
     ) -> Spec[str]: ...
 
@@ -519,6 +523,7 @@ class SerialForge(QObject):
         idle_timeout_s: float = 0.3,
         total_timeout_s: float = -1.0,
         idempotent: bool = False,
+        completion: MultiCompletion = MultiCompletion.LEGACY,
         parser: Callable[[str], T] | Literal[""] = "",
     ) -> Spec[T]: ...
 

@@ -65,6 +65,7 @@ def run_example(
         "advanced/quick_start.py",
         "advanced/auto_connect.py",
         "advanced/async_callbacks.py",
+        "advanced/multi_completion.py",
     ],
 )
 def test_examples_run_without_hardware(name: str) -> None:
@@ -99,8 +100,21 @@ def test_readme_python_examples_are_executable() -> None:
     env = os.environ.copy()
     env.pop("SERIALFORGE_RUN_HARDWARE", None)
     for code in examples:
+        # README snippets assume a host Qt application. Give them that host
+        # and an in-memory port so a software test never scans real devices.
+        hosted = (
+            "from examples.qt_app import QCoreApplication\n"
+            "from tests.support import FakeBackend, SimulatedDevice, "
+            "use_fake_backend\n"
+            "app = QCoreApplication([])\n"
+            "backend = FakeBackend([SimulatedDevice(None, None, "
+            "port='README', baudrate=115200, "
+            "responses={b'PING\\r\\n': b'PONG\\r\\n'})])\n"
+            "with use_fake_backend(backend):\n"
+            f"    exec(compile({code!r}, 'README.md', 'exec'))\n"
+        )
         completed = subprocess.run(
-            [sys.executable, "-c", code],
+            [sys.executable, "-c", hosted],
             cwd=ROOT,
             check=False,
             capture_output=True,

@@ -10,7 +10,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar, overload
 
-from serialforge.enums import Correlation, ResponseMode, SpecRole, TimeoutPolicy
+from serialforge.enums import (
+    Correlation,
+    MultiCompletion,
+    ResponseMode,
+    SpecRole,
+    TimeoutPolicy,
+)
 from serialforge.errors import CommandError
 from serialforge.models import (
     CommandSpec,
@@ -30,6 +36,8 @@ class Spec(CommandSpec, Generic[T]):
     Response commands require request and pattern and default to SINGLE.
     Events require only pattern. Count -1, empty strings and total timeout
     -1 disable optional rules. Registered instances are retained by identity.
+    MULTI completion defaults to LEGACY. STRICT requires count/until to be
+    met; IDLE ends successfully on silence without a count or end marker.
     """
 
     role: SpecRole = SpecRole.COMMAND
@@ -60,6 +68,7 @@ class Spec(CommandSpec, Generic[T]):
         idle_timeout_s: float = 0.3,
         total_timeout_s: float = -1.0,
         idempotent: bool = False,
+        completion: MultiCompletion = MultiCompletion.LEGACY,
         parser: Callable[[str], str] | Literal[""] = "",
     ) -> None: ...
 
@@ -80,6 +89,7 @@ class Spec(CommandSpec, Generic[T]):
         idle_timeout_s: float = 0.3,
         total_timeout_s: float = -1.0,
         idempotent: bool = False,
+        completion: MultiCompletion = MultiCompletion.LEGACY,
         parser: Callable[[str], T] | Literal[""] = "",
     ) -> None: ...
 
@@ -132,6 +142,7 @@ class Spec(CommandSpec, Generic[T]):
             "idle_timeout_s": 0.3,
             "total_timeout_s": -1.0,
             "idempotent": False,
+            "completion": MultiCompletion.LEGACY,
             "parser": "",
         }
         supplied = dict(
@@ -167,15 +178,24 @@ class Spec(CommandSpec, Generic[T]):
             raise CommandError("invalid response mode")
         if not isinstance(values["correlation"], Correlation):
             raise CommandError("invalid correlation")
+        if not isinstance(values["completion"], MultiCompletion):
+            raise CommandError("completion must be MultiCompletion")
         count = values["count"]
         if type(count) is not int or (count != -1 and count <= 0):
             raise CommandError("count must be -1 or a positive integer")
         if values["mode"] is ResponseMode.MULTI:
-            if (count > 0) == bool(values["until"]):
+            if values["completion"] is MultiCompletion.IDLE:
+                if count > 0 or values["until"]:
+                    raise CommandError("IDLE cannot define count or until")
+            elif (count > 0) == bool(values["until"]):
                 raise CommandError(
                     "MULTI requires exactly one of count or until"
                 )
-        elif count != -1 or values["until"]:
+        elif (
+            count != -1
+            or values["until"]
+            or values["completion"] is not MultiCompletion.LEGACY
+        ):
             raise CommandError("count/until require MULTI")
         for key in ("timeout_s", "idle_timeout_s", "total_timeout_s"):
             value = values[key]

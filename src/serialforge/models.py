@@ -16,7 +16,9 @@ from typing import TYPE_CHECKING, Any
 
 from serialforge.enums import (
     CommandStatus,
+    CompletionReason,
     Correlation,
+    MultiCompletion,
     ResponseMode,
     SendRoute,
     TimeoutPolicy,
@@ -161,6 +163,7 @@ class CommandSpec:
         correlation: EXCLUSIVE serializes replies; TAGGED uses request fields.
         count: Positive frame count terminating MULTI; excludes until.
         until: Full-match MULTI end marker; excluded from parsed data.
+        completion: MULTI policy; LEGACY preserves existing idle success.
         error_pattern: Device error full-match pattern, producing DEVICE_ERROR.
         timeout_s: Positive first-reply seconds or TimeoutPolicy.AUTO.
         idle_timeout_s: Positive maximum silence between MULTI/STREAM frames.
@@ -192,6 +195,9 @@ class CommandSpec:
     idle_timeout_s: float = field(default=0.3, kw_only=True)
     total_timeout_s: float | None = field(default=None, kw_only=True)
     idempotent: bool = field(default=False, kw_only=True)
+    completion: MultiCompletion = field(
+        default=MultiCompletion.LEGACY, kw_only=True
+    )
     parser: Callable[[str], Any] | None = field(default=None, kw_only=True)
 
     # pylint: disable=too-many-branches
@@ -211,6 +217,8 @@ class CommandSpec:
             _compiled_pattern(self.error_pattern, "error_pattern")
         if self.until is not None:
             _compiled_pattern(self.until, "until")
+        if not isinstance(self.completion, MultiCompletion):
+            raise CommandError("completion must be MultiCompletion")
         if self.count is not None and self.count <= 0:
             raise CommandError("count must be positive")
         if self.count is not None and self.until is not None:
@@ -264,6 +272,15 @@ class CommandSpec:
         elif not self.name.strip():
             raise CommandError("name must not be empty")
         object.__setattr__(self, "mode", inferred)
+        if inferred is ResponseMode.MULTI:
+            if self.completion is MultiCompletion.IDLE:
+                if self.count is not None or self.until is not None:
+                    raise CommandError("IDLE cannot define count or until")
+            elif self.completion is MultiCompletion.STRICT:
+                if (self.count is not None) == (self.until is not None):
+                    raise CommandError("STRICT requires count or until")
+        elif self.completion is not MultiCompletion.LEGACY:
+            raise CommandError("completion policy requires MULTI")
 
     @property
     def placeholders(self) -> tuple[str, ...]:
@@ -518,6 +535,8 @@ class CommandResult:
         elapsed_s: Monotonic duration from the write attempt, in seconds.
         request_id: Invocation ID shared with its ticket.
         error_message: Optional explanation of a device, parse or I/O error.
+        completion_reason: Why the invocation terminated.
+        complete: Whether its response completion rule was satisfied.
     """
 
     spec: CommandSpec | None = None
@@ -532,6 +551,10 @@ class CommandResult:
     request_id: str | None = None
     error_message: str | None = None
     cause: Exception | None = field(default=None, kw_only=True)
+    completion_reason: CompletionReason = field(
+        default=CompletionReason.NONE, kw_only=True
+    )
+    complete: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         """Freeze mapping and frame containers at the public boundary."""

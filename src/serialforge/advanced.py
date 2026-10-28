@@ -19,9 +19,11 @@ from typing import TYPE_CHECKING, Any
 from serialforge.enums import (
     Checksum,
     CommandPriority,
+    CompletionReason,
     DataBits,
     FlowControl,
     FramingMode,
+    MultiCompletion,
     Parity,
     SendRoute,
     StopBits,
@@ -393,6 +395,8 @@ class CommandTicket:
 
 
 __all__ = [
+    "MultiCompletion",
+    "CompletionReason",
     "SerialConfig",
     "DataBits",
     "Parity",

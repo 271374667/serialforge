@@ -20,7 +20,9 @@ from serialforge.connection.response_parser import ResponseParser
 from serialforge.enums import (
     CommandPriority,
     CommandStatus,
+    CompletionReason,
     Correlation,
+    MultiCompletion,
     ResponseMode,
     SendRoute,
     TimeoutPolicy,
@@ -161,9 +163,17 @@ class CommandDispatcher(QObject):
                         status is CommandStatus.TIMEOUT
                         and pending.started_at is not None
                     ):
-                        self.timeout(pending, self._clock())
+                        self.timeout(
+                            pending, self._clock(), CompletionReason.DEADLINE
+                        )
                     else:
-                        self._finish(pending, status)
+                        self._finish(
+                            pending,
+                            status,
+                            reason=CompletionReason.DEADLINE
+                            if status is CommandStatus.TIMEOUT
+                            else CompletionReason.NONE,
+                        )
                     return
 
     # Validation must distinguish spec, matched text, and raw text paths.
@@ -303,33 +313,7 @@ class CommandDispatcher(QObject):
                 for pending in tuple(
                     self._queue + self._inflight + self._streams
                 ):
-                    if now >= pending.ticket.deadline:
-                        self.timeout(pending, now)
-                        continue
-                    if pending.ticket.cancelled:
-                        self._finish(pending, CommandStatus.CANCELLED)
-                        continue
-                    if pending.started_at is None or pending.spec is None:
-                        continue
-                    spec = pending.spec
-                    elapsed = now - pending.started_at
-                    if (
-                        spec.total_timeout_s is not None
-                        and 0 < spec.total_timeout_s <= elapsed
-                    ):
-                        self.timeout(pending, now)
-                    elif (
-                        pending.first_frame_at is None
-                        and elapsed >= pending.timeout_s
-                        and spec.mode is not ResponseMode.STREAM
-                    ):
-                        self.timeout(pending, now)
-                    elif (
-                        spec.mode is ResponseMode.MULTI
-                        and pending.last_frame_at is not None
-                        and now - pending.last_frame_at >= spec.idle_timeout_s
-                    ):
-                        self._finish(pending, CommandStatus.OK)
+                    self._check_pending_expiry(pending, now)
                 if self._drain_until and now >= self._drain_until:
                     self._drain_until = 0.0
                     if self._clear_input is not None:
@@ -379,12 +363,62 @@ class CommandDispatcher(QObject):
             ):
                 return
 
+    def _check_pending_expiry(
+        self, pending: PendingCommand, now: float
+    ) -> None:
+        """Apply ordered limits under the dispatch lock.
+
+        Explicit MULTI policies use this before matching too: the receive
+        thread may beat the polling thread after a response limit expired.
+        LEGACY retains its polling-based completion behavior.
+        """
+        if pending.finished:
+            return
+        if now >= pending.ticket.deadline:
+            self.timeout(pending, now, CompletionReason.DEADLINE)
+            return
+        if pending.ticket.cancelled:
+            self._finish(pending, CommandStatus.CANCELLED)
+            return
+        if pending.started_at is None or pending.spec is None:
+            return
+        spec = pending.spec
+        elapsed = now - pending.started_at
+        if (
+            spec.total_timeout_s is not None
+            and 0 < spec.total_timeout_s <= elapsed
+        ):
+            self.timeout(pending, now, CompletionReason.TOTAL_TIMEOUT)
+        elif (
+            pending.first_frame_at is None
+            and elapsed >= pending.timeout_s
+            and spec.mode is not ResponseMode.STREAM
+        ):
+            self.timeout(pending, now, CompletionReason.FIRST_TIMEOUT)
+        elif (
+            spec.mode is ResponseMode.MULTI
+            and pending.last_frame_at is not None
+            and now - pending.last_frame_at >= spec.idle_timeout_s
+        ):
+            if spec.completion is MultiCompletion.STRICT:
+                self.timeout(pending, now, CompletionReason.IDLE_TIMEOUT)
+            else:
+                self._finish(
+                    pending, CommandStatus.OK, reason=CompletionReason.IDLE
+                )
+
     # Route in strict order: in-flight, stream, event, raw multi, unknown.
     # pylint: disable=too-many-branches,too-many-statements,too-many-return-statements
     def receive_frame(self, frame: bytes) -> None:
         """Associate a complete frame with an invocation or device event."""
         with self._lock:
             now = self._clock()
+            for pending in tuple(self._inflight):
+                if (
+                    pending.spec is not None
+                    and pending.spec.completion is not MultiCompletion.LEGACY
+                ):
+                    self._check_pending_expiry(pending, now)
             if now < self._drain_until:
                 return
             text = frame.decode(self._profile.encoding, errors="replace")
@@ -410,7 +444,11 @@ class CommandDispatcher(QObject):
                 if spec.mode is ResponseMode.MULTI and bool(spec.until):
                     if re.fullmatch(spec.until, text):
                         pending.raw_frames.append(frame)
-                        self._finish(pending, CommandStatus.OK)
+                        self._finish(
+                            pending,
+                            CommandStatus.OK,
+                            reason=CompletionReason.UNTIL,
+                        )
                         return
                 if spec.pattern is None:
                     continue
@@ -432,7 +470,13 @@ class CommandDispatcher(QObject):
                     and spec.count is not None
                     and 0 < spec.count <= len(pending.values)
                 ):
-                    self._finish(pending, CommandStatus.OK)
+                    self._finish(
+                        pending,
+                        CommandStatus.OK,
+                        reason=CompletionReason.RESPONSE
+                        if spec.mode is ResponseMode.SINGLE
+                        else CompletionReason.COUNT,
+                    )
                 return
             for pending in tuple(self._streams):
                 spec = pending.spec
@@ -509,7 +553,11 @@ class CommandDispatcher(QObject):
                     if spec.count is not None and 0 < spec.count <= len(
                         pending.values
                     ):
-                        self._finish(pending, CommandStatus.OK)
+                        self._finish(
+                            pending,
+                            CommandStatus.OK,
+                            reason=CompletionReason.COUNT,
+                        )
                     return
             self.enqueue_event(
                 DeviceEvent(data=text, raw_frame=frame, timestamp=now)
@@ -568,7 +616,11 @@ class CommandDispatcher(QObject):
             if pending.finished:
                 return
             if self._clock() >= pending.ticket.deadline:
-                self._finish(pending, CommandStatus.TIMEOUT)
+                self._finish(
+                    pending,
+                    CommandStatus.TIMEOUT,
+                    reason=CompletionReason.DEADLINE,
+                )
                 return
             pending.started_at = now
             spec = pending.spec
@@ -608,7 +660,11 @@ class CommandDispatcher(QObject):
             if pending.ticket.cancelled:
                 self._finish(pending, CommandStatus.CANCELLED)
             elif spec is None or spec.mode is ResponseMode.NO_REPLY:
-                self._finish(pending, CommandStatus.OK)
+                self._finish(
+                    pending,
+                    CommandStatus.OK,
+                    reason=CompletionReason.WRITE,
+                )
 
     def _remember_retry(self, pending: PendingCommand) -> None:
         """Retain one safe invocation after a failed transport write."""
@@ -625,7 +681,12 @@ class CommandDispatcher(QObject):
                 (spec, pending.params, pending.priority, pending.ticket.context)
             )
 
-    def timeout(self, pending: PendingCommand, now: float) -> None:
+    def timeout(
+        self,
+        pending: PendingCommand,
+        now: float,
+        reason: CompletionReason = CompletionReason.TIMEOUT,
+    ) -> None:
         """Finish an expired invocation and isolate late exclusive frames."""
         spec = pending.spec
         if spec is not None and spec.timeout_s is TimeoutPolicy.AUTO:
@@ -636,7 +697,7 @@ class CommandDispatcher(QObject):
             and pending.started_at is not None
         ):
             self._drain_until = now + self._runtime.post_timeout_drain_s
-        self._finish(pending, CommandStatus.TIMEOUT)
+        self._finish(pending, CommandStatus.TIMEOUT, reason=reason)
 
     def _finish(
         self,
@@ -645,6 +706,7 @@ class CommandDispatcher(QObject):
         *,
         error_message: str | None = None,
         cause: Exception | None = None,
+        reason: CompletionReason = CompletionReason.NONE,
     ) -> None:
         """Publish exactly one terminal result for an accepted ticket."""
         if pending.finished:
@@ -654,6 +716,7 @@ class CommandDispatcher(QObject):
             and self._clock() >= pending.ticket.deadline
         ):
             status = CommandStatus.TIMEOUT
+            reason = CompletionReason.DEADLINE
             if (
                 pending.spec is not None
                 and pending.spec.correlation is Correlation.EXCLUSIVE
@@ -661,6 +724,8 @@ class CommandDispatcher(QObject):
                 self._drain_until = (
                     self._clock() + self._runtime.post_timeout_drain_s
                 )
+        if reason is CompletionReason.NONE:
+            reason = CompletionReason(status.value)
         pending.finished = True
         for collection in (self._queue, self._inflight, self._streams):
             if pending in collection:
@@ -704,6 +769,27 @@ class CommandDispatcher(QObject):
             request_id=pending.ticket.request_id,
             error_message=error_message,
             cause=_without_tracebacks(cause) if cause is not None else None,
+            completion_reason=reason,
+            complete=status is CommandStatus.OK
+            and (
+                reason
+                in (
+                    CompletionReason.RESPONSE,
+                    CompletionReason.COUNT,
+                    CompletionReason.UNTIL,
+                )
+                or (
+                    reason is CompletionReason.IDLE
+                    and pending.spec is not None
+                    and (
+                        pending.spec.completion is MultiCompletion.IDLE
+                        or (
+                            pending.spec.count is None
+                            and pending.spec.until is None
+                        )
+                    )
+                )
+            ),
         )
         pending.ticket._complete(result)
         self.command_finished.emit(result)

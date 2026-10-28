@@ -2,8 +2,13 @@
 
 from typing import assert_type
 
-from serialforge import Message, SerialForge, Spec
-from serialforge.advanced import CommandCall, TimeoutPolicy
+from serialforge import Message, ResponseMode, SerialForge, Spec
+from serialforge.advanced import (
+    CommandCall,
+    CompletionReason,
+    MultiCompletion,
+    TimeoutPolicy,
+)
 
 
 def check(forge: SerialForge) -> None:
@@ -19,3 +24,17 @@ def check(forge: SerialForge) -> None:
     assert_type(forge.send_async(integer), CommandCall[int])
     assert_type(forge.send_sync(text), Message[str])
     assert_type(forge.add(pattern="EVENT"), Spec[str])
+    multi = forge.add(
+        "ReadMany",
+        r"VALUE:(?P<value>\d+)",
+        int,
+        mode=ResponseMode.MULTI,
+        count=2,
+        completion=MultiCompletion.STRICT,
+    )
+    assert_type(multi, Spec[int])
+    call = forge.send_async(multi)
+    assert_type(call.terminal_result(), Message[int])
+    assert_type(call.terminal_result().data, list[int])
+    assert_type(call.terminal_result().completion_reason, CompletionReason)
+    assert_type(call.terminal_result().complete, bool)

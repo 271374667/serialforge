@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Generic, TypeVar, cast
 
-from serialforge.enums import CommandStatus, MessageCategory, SendRoute
+from serialforge.enums import (
+    CommandStatus,
+    CompletionReason,
+    MessageCategory,
+    SendRoute,
+)
 from serialforge.models import CommandSpec, EventSpec, _freeze_context
 
 T = TypeVar("T")
@@ -24,6 +29,10 @@ class Message(Generic[T]):
     Other categories retain delimiter-free frames in raw_frames. Context and
     params are shallow, immutable snapshots; context is never transmitted or
     used for matching.
+
+    completion_reason explains a terminal result. complete means the selected
+    response rule was met, so a legacy idle OK can still be incomplete. WRITE
+    reports driver acceptance only and never claims a complete response.
     """
 
     category: MessageCategory
@@ -40,6 +49,10 @@ class Message(Generic[T]):
     sent: bytes = b""
     elapsed_s: float = -1.0
     error_message: str = ""
+    completion_reason: CompletionReason = field(
+        default=CompletionReason.NONE, kw_only=True
+    )
+    complete: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         """Normalize payloads to one list without altering declaration identity.

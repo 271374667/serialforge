@@ -21,6 +21,8 @@
     "SerialForgeError"
   ],
   "advanced": [
+    "MultiCompletion",
+    "CompletionReason",
     "SerialConfig",
     "DataBits",
     "Parity",
@@ -77,8 +79,8 @@
           "(self, spec: 'CommandSpec | EventSpec', /) -> 'CommandSpec | EventSpec'",
           "(self, request: 'str', pattern: 'str', result_type: 'type[T]', **options: 'Any') -> 'Spec[T]'",
           "(self, request: 'str', pattern: 'str', **options: 'Any') -> 'Spec[str]'",
-          "(self, request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'",
-          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
+          "(self, request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'",
+          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
           "(self, request: 'str', *, mode: 'Literal[ResponseMode.NO_REPLY]', name: 'str' = '', idempotent: 'bool' = False) -> 'Spec[Any]'",
           "(self, *, pattern: 'str', result_type: 'type[T]', name: 'str' = '', parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
           "(self, *, pattern: 'str', name: 'str' = '', parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'"
@@ -136,8 +138,8 @@
     "serialforge.Spec": {
       "overloads": {
         "__init__": [
-          "(self: 'Spec[str]', request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'None'",
-          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'None'",
+          "(self: 'Spec[str]', request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'None'",
+          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'None'",
           "(self, request: 'str', *, mode: 'Literal[ResponseMode.NO_REPLY]', name: 'str' = '', idempotent: 'bool' = False) -> 'None'",
           "(self: 'Spec[str]', *, pattern: 'str', name: 'str' = '', parser: \"Callable[[str], str] | Literal['']\" = '') -> 'None'",
           "(self, *, pattern: 'str', result_type: 'type[T]', name: 'str' = '', parser: \"Callable[[str], T] | Literal['']\" = '') -> 'None'"
@@ -217,6 +219,11 @@
           "kw_only": true
         },
         {
+          "name": "completion",
+          "type": "MultiCompletion",
+          "kw_only": true
+        },
+        {
           "name": "parser",
           "type": "Callable[[str], T] | Literal['']",
           "kw_only": false
@@ -231,7 +238,7 @@
     "serialforge.Message": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, category: 'MessageCategory', timestamp: 'float', data: 'list[T]' = <factory>, spec: 'CommandSpec | EventSpec | None' = None, request_id: 'str' = '', raw_frames: 'tuple[bytes, ...]' = (), raw_data: 'bytes' = b'', context: 'Mapping[str, object]' = <factory>, status: 'CommandStatus' = <CommandStatus.NONE: 'none'>, route: 'SendRoute' = <SendRoute.NONE: 'none'>, params: 'Mapping[str, object]' = <factory>, sent: 'bytes' = b'', elapsed_s: 'float' = -1.0, error_message: 'str' = '') -> None"
+        "__init__": "(self, category: 'MessageCategory', timestamp: 'float', data: 'list[T]' = <factory>, spec: 'CommandSpec | EventSpec | None' = None, request_id: 'str' = '', raw_frames: 'tuple[bytes, ...]' = (), raw_data: 'bytes' = b'', context: 'Mapping[str, object]' = <factory>, status: 'CommandStatus' = <CommandStatus.NONE: 'none'>, route: 'SendRoute' = <SendRoute.NONE: 'none'>, params: 'Mapping[str, object]' = <factory>, sent: 'bytes' = b'', elapsed_s: 'float' = -1.0, error_message: 'str' = '', *, completion_reason: 'CompletionReason' = <CompletionReason.NONE: 'none'>, complete: 'bool' = False) -> None"
       },
       "properties": {
         "ok": "(self) -> 'bool'",
@@ -308,6 +315,16 @@
           "name": "error_message",
           "type": "str",
           "kw_only": false
+        },
+        {
+          "name": "completion_reason",
+          "type": "CompletionReason",
+          "kw_only": true
+        },
+        {
+          "name": "complete",
+          "type": "bool",
+          "kw_only": true
         }
       ]
     },
@@ -417,7 +434,7 @@
     "serialforge.CommandSpec": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, request: 'str', pattern: 'str | None' = None, result_type: 'type[Any] | None' = None, *, name: 'str | None' = None, mode: 'ResponseMode | None' = None, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int | None' = None, until: 'str | None' = None, error_pattern: 'str | None' = None, timeout_s: 'float | object' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float | None' = None, idempotent: 'bool' = False, parser: 'Callable[[str], Any] | None' = None) -> None"
+        "__init__": "(self, request: 'str', pattern: 'str | None' = None, result_type: 'type[Any] | None' = None, *, name: 'str | None' = None, mode: 'ResponseMode | None' = None, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int | None' = None, until: 'str | None' = None, error_pattern: 'str | None' = None, timeout_s: 'float | object' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float | None' = None, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: 'Callable[[str], Any] | None' = None) -> None"
       },
       "properties": {
         "placeholders": "(self) -> 'tuple[str, ...]'"
@@ -487,6 +504,11 @@
         {
           "name": "idempotent",
           "type": "bool",
+          "kw_only": true
+        },
+        {
+          "name": "completion",
+          "type": "MultiCompletion",
           "kw_only": true
         },
         {
@@ -564,7 +586,7 @@
     "serialforge.CommandResult": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, spec: 'CommandSpec | None' = None, route: 'SendRoute' = <SendRoute.SPEC: 'spec'>, params: 'Mapping[str, object]' = <factory>, sent: 'bytes' = b'', status: 'CommandStatus' = <CommandStatus.OK: 'ok'>, data: 'Any' = None, raw_frames: 'tuple[bytes | str, ...]' = (), elapsed_s: 'float' = 0.0, request_id: 'str | None' = None, error_message: 'str | None' = None, *, context: 'Mapping[str, object]' = <factory>, cause: 'Exception | None' = None) -> None"
+        "__init__": "(self, spec: 'CommandSpec | None' = None, route: 'SendRoute' = <SendRoute.SPEC: 'spec'>, params: 'Mapping[str, object]' = <factory>, sent: 'bytes' = b'', status: 'CommandStatus' = <CommandStatus.OK: 'ok'>, data: 'Any' = None, raw_frames: 'tuple[bytes | str, ...]' = (), elapsed_s: 'float' = 0.0, request_id: 'str | None' = None, error_message: 'str | None' = None, *, context: 'Mapping[str, object]' = <factory>, cause: 'Exception | None' = None, completion_reason: 'CompletionReason' = <CompletionReason.NONE: 'none'>, complete: 'bool' = False) -> None"
       },
       "properties": {
         "ok": "(self) -> 'bool'"
@@ -629,6 +651,16 @@
         {
           "name": "cause",
           "type": "Exception | None",
+          "kw_only": true
+        },
+        {
+          "name": "completion_reason",
+          "type": "CompletionReason",
+          "kw_only": true
+        },
+        {
+          "name": "complete",
+          "type": "bool",
           "kw_only": true
         }
       ]
@@ -777,6 +809,33 @@
       "properties": {},
       "signals": {},
       "attributes": {}
+    },
+    "serialforge.advanced.MultiCompletion": {
+      "members": {
+        "LEGACY": "legacy",
+        "STRICT": "strict",
+        "IDLE": "idle"
+      }
+    },
+    "serialforge.advanced.CompletionReason": {
+      "members": {
+        "NONE": "none",
+        "RESPONSE": "response",
+        "COUNT": "count",
+        "UNTIL": "until",
+        "IDLE": "idle",
+        "WRITE": "write",
+        "FIRST_TIMEOUT": "first_timeout",
+        "IDLE_TIMEOUT": "idle_timeout",
+        "TOTAL_TIMEOUT": "total_timeout",
+        "DEADLINE": "deadline",
+        "TIMEOUT": "timeout",
+        "CANCELLED": "cancelled",
+        "DISCONNECTED": "disconnected",
+        "BUSY": "busy",
+        "PARSE_ERROR": "parse_error",
+        "DEVICE_ERROR": "device_error"
+      }
     },
     "serialforge.advanced.SerialConfig": {
       "overloads": {},
@@ -1257,6 +1316,7 @@
         "__init__": "(self, request_id: 'str', spec: 'CommandSpec | None', route: 'SendRoute', *, context: 'Mapping[str, object]', timeout_s: 'float', deadline: 'float', dispatch: 'Callable[[Callable[[], None]], None]', cancel: 'Callable[[CommandTicket, CommandStatus], None]') -> 'None'",
         "add_done_callback": "(self, callback: 'Callable[[Message[T]], None]', /) -> 'Self'",
         "result": "(self) -> 'Message[T]'",
+        "terminal_result": "(self) -> 'Message[T]'",
         "cancel": "(self) -> 'None'"
       },
       "properties": {
@@ -1492,7 +1552,9 @@
       },
       "properties": {},
       "signals": {},
-      "attributes": {}
+      "attributes": {
+        "result": "Message[Any]"
+      }
     },
     "serialforge.errors.CommandTimeoutError": {
       "overloads": {},

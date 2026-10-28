@@ -58,13 +58,20 @@ class ConfigError(SerialForgeError):
 
 
 class CommandExecutionError(CommandError):
-    """Retain invocation metadata when command execution fails."""
+    """Retain metadata and the exact terminal Message as result on failure.
+
+    result includes partial parsed data, frames, timing and completion reason.
+    It is the same object returned by the call's terminal_result() query.
+    """
+
+    result: Message[Any]
 
     def __init__(
         self, message: Message[Any], cause: Exception | None = None
     ) -> None:
         """Attach the exact terminal result and optional originating error."""
         super().__init__(message.error_message or message.status.value)
+        self.result = message
         self.request_id = message.request_id
         self.spec = message.spec
         self.context = message.context

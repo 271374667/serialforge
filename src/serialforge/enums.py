@@ -39,6 +39,35 @@ class ResponseMode(StrEnum):
     STREAM = "stream"
 
 
+class MultiCompletion(StrEnum):
+    """Select how a MULTI response becomes successful."""
+
+    LEGACY = "legacy"
+    STRICT = "strict"
+    IDLE = "idle"
+
+
+class CompletionReason(StrEnum):
+    """Record why one command invocation reached a terminal result."""
+
+    NONE = "none"
+    RESPONSE = "response"
+    COUNT = "count"
+    UNTIL = "until"
+    IDLE = "idle"
+    WRITE = "write"
+    FIRST_TIMEOUT = "first_timeout"
+    IDLE_TIMEOUT = "idle_timeout"
+    TOTAL_TIMEOUT = "total_timeout"
+    DEADLINE = "deadline"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    DISCONNECTED = "disconnected"
+    BUSY = "busy"
+    PARSE_ERROR = "parse_error"
+    DEVICE_ERROR = "device_error"
+
+
 class Correlation(StrEnum):
     """How responses are associated with in-flight commands."""
 

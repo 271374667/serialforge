@@ -26,7 +26,12 @@ from serialforge import (
     SerialHandler,
     Spec,
 )
-from serialforge.advanced import FramingConfig, SerialConfig
+from serialforge.advanced import (
+    CompletionReason,
+    FramingConfig,
+    MultiCompletion,
+    SerialConfig,
+)
 from serialforge.enums import ConnectionState, FramingMode, SpecRole
 from serialforge.errors import (
     CommandCancelledError,
@@ -1079,6 +1084,72 @@ def test_multi_parser_and_no_reply(device: SerialForge) -> None:
     stop = device.add("Stop", mode=ResponseMode.NO_REPLY)
     result = device.send_sync(stop)
     assert result.ok and result.data == [] and result.sent == b"Stop\r\n"
+
+
+def test_strict_multi_terminal_result_exposes_partial_data(
+    device: SerialForge,
+) -> None:
+    """Expose incomplete parsed and raw values without changing result()."""
+    spec = device.add(
+        "Many",
+        r"VALUE:(?P<value>\d+)",
+        dict,
+        mode=ResponseMode.MULTI,
+        count=3,
+        completion=MultiCompletion.STRICT,
+    )
+    call = device.send_async(spec)
+    assert call._done_event.wait(1)
+    terminal = call.terminal_result()
+    with pytest.raises(CommandTimeoutError) as error:
+        call.result()
+    assert error.value.result is terminal
+    assert call.terminal_result() is terminal
+    assert terminal.data == [{"value": "1"}, {"value": "2"}]
+    assert terminal.raw_frames == (b"VALUE:1", b"VALUE:2")
+    assert terminal.completion_reason is CompletionReason.IDLE_TIMEOUT
+    assert not terminal.complete and not terminal.ok
+
+
+def test_strict_sync_failure_exposes_same_complete_failure_message(
+    device: SerialForge,
+) -> None:
+    """Synchronous callers can inspect partial data directly on the error."""
+    spec = device.add(
+        "Many",
+        "VALUE:.*",
+        mode=ResponseMode.MULTI,
+        until="END",
+        completion=MultiCompletion.STRICT,
+        idle_timeout_s=0.02,
+    )
+    with pytest.raises(CommandTimeoutError) as error:
+        device.send_sync(spec, context={"row": 1})
+    result = error.value.result
+    assert result.spec is spec and result.context == {"row": 1}
+    assert result.data == ["VALUE:1", "VALUE:2"]
+    assert result.sent == b"Many\r\n" and result.elapsed_s >= 0.02
+    assert not result.complete
+
+
+def test_terminal_result_does_not_wait_or_change_success_identity(
+    device: SerialForge,
+) -> None:
+    """Pending queries raise immediately and success retains one object."""
+    silent = device.add("Silent", "NEVER")
+    pending = device.send_async(silent)
+    with pytest.raises(CommandNotReadyError):
+        pending.terminal_result()
+    pending.cancel()
+    assert pending.terminal_result().status.value == "cancelled"
+    read = device.add("Read", "VALUE:.*")
+    call = device.send_async(read)
+    seen: list[Message[str]] = []
+    call.add_done_callback(seen.append)
+    wait(lambda: bool(seen))
+    assert call.terminal_result() is seen[0] is call.result()
+    assert call.terminal_result().completion_reason is CompletionReason.RESPONSE
+    assert call.terminal_result().complete
 
 
 def test_error_queue_and_counter() -> None:
