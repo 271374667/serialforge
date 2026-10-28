@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from threading import Condition
 
 from tests.support.simulated_device import SimulatedDevice
@@ -119,6 +119,12 @@ class FakeTransport:
         """Discard pending fake response chunks."""
         with self._condition:
             self._incoming.clear()
+
+    def configure(self, params: Mapping[str, object]) -> None:
+        """Apply another model's simulated serial parameters on this handle."""
+        rate = params.get("baudrate")
+        if isinstance(rate, int):
+            self.set_baudrate(rate)
 
     def set_baudrate(self, baudrate: int) -> None:
         """Switch the simulated rate and notify an interested recorder."""

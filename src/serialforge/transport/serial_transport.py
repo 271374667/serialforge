@@ -63,6 +63,10 @@ class SerialTransport:
         """Discard queued input after an exclusive command timeout."""
         self._require_connection().reset_input_buffer()
 
+    def configure(self, params: Mapping[str, object]) -> None:
+        """Apply a model's serial settings without reopening its port."""
+        self._require_connection().apply_settings(dict(params))
+
     def set_baudrate(self, baudrate: int) -> None:
         """Reconfigure the open handle without closing the port."""
         self._require_connection().baudrate = baudrate

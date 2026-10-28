@@ -259,6 +259,7 @@ class RuntimeConfig:
     hotplug_poll_s: float = 1.5
     probe_pool_size: int = 4
     probe_total_timeout_s: float = 30.0
+    probe_model_timeout_s: float = 2.0
     probe_open_timeout_s: float = 1.0
     probe_activity_window_s: float = 0.3
 
@@ -289,8 +290,10 @@ class RuntimeConfig:
             raise ConfigError(
                 "hotplug_poll_s and probe_pool_size must be positive"
             )
-        if self.probe_total_timeout_s <= 0:
-            raise ConfigError("probe_total_timeout_s must be positive")
+        for name, seconds in (("probe_total_timeout_s", self.probe_total_timeout_s),
+                              ("probe_model_timeout_s", self.probe_model_timeout_s)):
+            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+                raise ConfigError(f"{name} must be finite positive seconds")
         if (
             type(self.probe_open_timeout_s) not in (int, float)
             or not math.isfinite(self.probe_open_timeout_s)

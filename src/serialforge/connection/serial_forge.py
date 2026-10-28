@@ -139,6 +139,7 @@ class SerialForge(QObject):
         self._allow_raw_text: bool = allow_raw_text
         self._lock: threading.RLock = threading.RLock()
         self._receive_framing: FramingConfig = FramingConfig()
+        self._probe_framings: dict[int, FramingConfig] = {}
         self._receive_splitters: dict[int, FrameSplitter] = {}
         self._calls: dict[str, CommandCall[Any]] = {}
         self._finder: DeviceFinder | None = None
@@ -263,6 +264,14 @@ class SerialForge(QObject):
             )
         )
 
+    def _on_probe_profile(self, profile: DeviceProfile) -> None:
+        """Isolate framing and fragments by probe worker and attempted model."""
+        with self._lock:
+            source = threading.get_ident()
+            self._receive_splitters.pop(source, None)
+            self._probe_framings[source] = profile.framing or FramingConfig(
+                terminator=profile.terminator.encode(profile.encoding))
+
     def _on_raw_receive(self, data: bytes) -> None:
         """Join LINE reads before delivery, retaining the receive terminator.
 
@@ -272,7 +281,7 @@ class SerialForge(QObject):
         if not data:
             return
         with self._lock:
-            framing = self._receive_framing
+            framing = self._probe_framings.get(threading.get_ident(), self._receive_framing)
             if framing.mode is FramingMode.LINE:
                 source = threading.get_ident()
                 splitter = self._receive_splitters.get(source)
@@ -565,7 +574,6 @@ class SerialForge(QObject):
             models = self._select_models(model)
             for candidate_model in models:
                 candidate_model._seal()
-            profile = models[0].profile
             if (
                 self._scanning
                 or self._connecting
@@ -575,9 +583,10 @@ class SerialForge(QObject):
                 not in (ConnectionState.DISCONNECTED, ConnectionState.FAILED)
             ):
                 raise ConfigError("scan requires a disconnected idle facade")
-            finder = DeviceFinder(profile)
+            finder = DeviceFinder(models={item.name: item.profile for item in models}, runtime=self._runtime)
             finder._preserve_cancel = True
             finder._raw_received = self._on_raw_receive
+            finder._profile_started = self._on_probe_profile
             finder._raw_sent = self._on_raw_sent
             self._finder = finder
             self._receive_splitters.clear()
@@ -586,11 +595,11 @@ class SerialForge(QObject):
         if cancel_event is not None and cancel_event.is_set():
             finder.cancel()
         try:
-            return [replace(hit, model_name=models[0].name)
-                    for hit in finder.find(mode, port=port or None)]
+            return finder.find(mode, port=port or None)
         finally:
             with self._lock:
                 self._receive_splitters.clear()
+                self._probe_framings.clear()
                 self._scanning = False
                 self._finder = None
                 self._scan_done.set()

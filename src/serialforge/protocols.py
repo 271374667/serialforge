@@ -44,6 +44,9 @@ class TransportProtocol(Protocol):
     def reset_input_buffer(self) -> None:
         """Discard stale input after a command timeout."""
 
+    def configure(self, params: Mapping[str, object]) -> None:
+        """Reapply serial settings on an already open probe handle."""
+
     def set_baudrate(self, baudrate: int) -> None:
         """Change the rate of an already open handle."""
 

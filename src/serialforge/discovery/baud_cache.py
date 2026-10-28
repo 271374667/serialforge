@@ -40,6 +40,12 @@ class BaudCache:
     @staticmethod
     def key(device: DeviceInfo) -> str:
         """Prefer USB serial, then physical location, then the COM name."""
+        prefix = f"{device.model_name}|" if device.model_name is not None else ""
+        return prefix + BaudCache._legacy_key(device)
+
+    @staticmethod
+    def _legacy_key(device: DeviceInfo) -> str:
+        """Read pre-model cache identities without writing new legacy entries."""
         if device.vid is not None and device.pid is not None:
             prefix = f"{device.vid:04X}:{device.pid:04X}"
         else:
@@ -53,7 +59,8 @@ class BaudCache:
     def get(self, device: DeviceInfo) -> int | None:
         """Return a remembered baudrate for this identity, if any."""
         with self._lock:
-            return self._rates.get(self.key(device))
+            rate = self._rates.get(self.key(device))
+            return rate if rate is not None else self._rates.get(self._legacy_key(device))
 
     def remember(self, device: DeviceInfo, baudrate: int) -> None:
         """Persist a successful baudrate when it changes."""

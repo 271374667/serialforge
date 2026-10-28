@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from loguru import logger
@@ -62,6 +62,10 @@ class BaudProber:
         cancel: threading.Event,
         deadline: float,
         progress: Callable[[str, int], None],
+        *, profiles: Mapping[str, DeviceProfile] | None = None,
+        model_timeout_s: float = 2.0,
+        model_progress: Callable[[str, str, int], None] | None = None,
+        profile_started: Callable[[DeviceProfile], None] | None = None,
     ) -> DeviceInfo | None:
         """Return the first validated baudrate or no result for this port.
 
@@ -80,7 +84,8 @@ class BaudProber:
         assert isinstance(runtime, RuntimeConfig)
         probe = self._profile.probe
         assert isinstance(probe, (CommandSpec, ProbeSpec))
-        remaining = deadline - started
+        open_deadline = min(deadline, started + model_timeout_s) if profiles else deadline
+        remaining = open_deadline - started
         if cancel.is_set() or remaining <= 0 or not rates:
             return None
 
@@ -121,7 +126,10 @@ class BaudProber:
             name=f"serialforge-open-{device.port}",
             daemon=True,
         ).start()
-        settled = done.wait(min(runtime.probe_open_timeout_s, remaining))
+        open_end = started + min(runtime.probe_open_timeout_s, remaining)
+        while not done.is_set() and not cancel.is_set() and time.monotonic() < open_end:
+            done.wait(min(0.01, max(0.0, open_end - time.monotonic())))
+        settled = done.is_set() and not cancel.is_set()
         with lock:
             give_up = not settled or (opened is None and open_error is None)
             abandoned = give_up
@@ -139,6 +147,10 @@ class BaudProber:
         transport = opened
         assert transport is not None
         try:
+            if profiles:
+                return self._probe_models(device, transport, profiles, cancel,
+                    deadline, model_timeout_s, progress, model_progress,
+                    profile_started, started)
             return self.probe_handle(
                 device,
                 transport,
@@ -152,6 +164,57 @@ class BaudProber:
         finally:
             self._close_quietly(transport)
             PortRegistry.release(device.port, owner)
+
+    def _probe_models(
+        self, device: DeviceInfo, transport: TransportProtocol,
+        profiles: Mapping[str, DeviceProfile], cancel: threading.Event,
+        deadline: float, model_timeout_s: float,
+        progress: Callable[[str, int], None],
+        model_progress: Callable[[str, str, int], None] | None,
+        profile_started: Callable[[DeviceProfile], None] | None,
+        started: float,
+    ) -> DeviceInfo | None:
+        """Try models serially while retaining this port's handle and lease.
+
+        Note:
+            Opening a port/model Cartesian product would race for the same
+            port and multiply driver delays. One worker owns the whole port.
+        """
+        for index, (name, profile) in enumerate(profiles.items()):
+            attempt_start = started if index == 0 else time.monotonic()
+            attempt_deadline = min(deadline, attempt_start + model_timeout_s)
+            if cancel.is_set() or time.monotonic() >= deadline:
+                break
+            tagged = replace(device, model_name=name)
+            rates = list(profile.baudrates)
+            cached = self._cache.get(tagged)
+            if cached in rates:
+                rates.remove(cached)
+                rates.insert(0, cached)
+            config = profile.serial
+            assert isinstance(config, SerialConfig)
+            try:
+                transport.configure(PortOptions.build(config, rates[0]))
+            except (OSError, RuntimeError) as exc:
+                self._log_skip(device.port, rates[0], exc)
+                continue
+            if profile_started is not None:
+                profile_started(profile)
+            prober = BaudProber(profile, self._backend, self._cache,
+                raw_received=self._raw_received, raw_sent=self._raw_sent)
+
+            def report(port: str, rate: int) -> None:
+                progress(port, rate)
+                if model_progress is not None:
+                    model_progress(port, name, rate)
+
+            probe = profile.probe
+            assert isinstance(probe, (CommandSpec, ProbeSpec))
+            result = prober.probe_handle(tagged, transport, rates, probe, cancel,
+                                        attempt_deadline, report, started)
+            if result is not None:
+                return result
+        return None
 
     def probe_handle(
         self,

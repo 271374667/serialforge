@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from collections.abc import Sequence
 
 from serialforge.models import DeviceInfo, DeviceProfile
 from serialforge.protocols import PortBackend
@@ -52,22 +53,23 @@ def enumerate_ports() -> list[DeviceInfo]:
 class PortScanner:
     """Enumerate only available ports allowed by one device profile."""
 
-    def __init__(self, profile: DeviceProfile, backend: PortBackend) -> None:
+    def __init__(self, profile: DeviceProfile | Sequence[DeviceProfile], backend: PortBackend) -> None:
         """Retain a profile and the selected serial backend."""
-        self._profile: DeviceProfile = profile
+        self._profiles: tuple[DeviceProfile, ...] = (profile,) if isinstance(profile, DeviceProfile) else tuple(profile)
         self._backend: PortBackend = backend
 
     def scan(self, port: str | None = None) -> list[DeviceInfo]:
         """Return matching descriptors without opening any serial port."""
         matches: list[DeviceInfo] = []
-        allowed = set(self._profile.vid_pid or ())
+        allowed = {pair for profile in self._profiles for pair in (profile.vid_pid or ())}
+        unrestricted = any(not profile.vid_pid for profile in self._profiles)
         for descriptor in self._backend.list_ports():
             name = getattr(descriptor, "device", None)
             vid = getattr(descriptor, "vid", None)
             pid = getattr(descriptor, "pid", None)
             if not isinstance(name, str):
                 continue
-            if port is None and allowed and (vid, pid) not in allowed:
+            if port is None and not unrestricted and allowed and (vid, pid) not in allowed:
                 continue
             if port is not None and name.upper() != port.upper():
                 continue

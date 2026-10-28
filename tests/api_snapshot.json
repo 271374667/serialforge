@@ -376,7 +376,7 @@
     "serialforge.DeviceFinder": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, profile: 'DeviceProfile') -> 'None'",
+        "__init__": "(self, profile: 'DeviceProfile | None' = None, *, models: 'Mapping[str, DeviceProfile] | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'None'",
         "find": "(self, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, *, port: 'str | None' = None) -> 'list[DeviceInfo]'",
         "cancel": "(self) -> 'None'",
         "forget": "(self, device: 'DeviceInfo') -> 'None'",
@@ -385,6 +385,7 @@
       "properties": {},
       "signals": {
         "probe_progress": "Signal(str, int)",
+        "model_probe_progress": "Signal(str, str, int)",
         "probe_finished": "Signal(object)"
       },
       "attributes": {}
@@ -1186,7 +1187,7 @@
     "serialforge.advanced.RuntimeConfig": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, min_command_interval_s: 'float' = 0.0, queue_limit: 'int' = 256, post_timeout_drain_s: 'float' = 0.2, rto_min_s: 'float' = 0.05, rto_max_s: 'float' = 5.0, stream_emit_interval_ms: 'int' = 50, event_queue_high_water: 'int' = 1000, traffic_ring_size: 'int' = 1000, hex_truncate_bytes: 'int' = 64, resend_idempotent: 'bool' = False, queue_while_reconnecting: 'bool' = False, reconnect_initial_s: 'float' = 0.5, reconnect_max_s: 'float' = 10.0, reconnect_max_attempts: 'int | None' = None, reprobe_on_reconnect: 'bool' = True, hotplug_poll_s: 'float' = 1.5, probe_pool_size: 'int' = 4, probe_total_timeout_s: 'float' = 30.0, probe_open_timeout_s: 'float' = 1.0, probe_activity_window_s: 'float' = 0.3) -> None"
+        "__init__": "(self, min_command_interval_s: 'float' = 0.0, queue_limit: 'int' = 256, post_timeout_drain_s: 'float' = 0.2, rto_min_s: 'float' = 0.05, rto_max_s: 'float' = 5.0, stream_emit_interval_ms: 'int' = 50, event_queue_high_water: 'int' = 1000, traffic_ring_size: 'int' = 1000, hex_truncate_bytes: 'int' = 64, resend_idempotent: 'bool' = False, queue_while_reconnecting: 'bool' = False, reconnect_initial_s: 'float' = 0.5, reconnect_max_s: 'float' = 10.0, reconnect_max_attempts: 'int | None' = None, reprobe_on_reconnect: 'bool' = True, hotplug_poll_s: 'float' = 1.5, probe_pool_size: 'int' = 4, probe_total_timeout_s: 'float' = 30.0, probe_model_timeout_s: 'float' = 2.0, probe_open_timeout_s: 'float' = 1.0, probe_activity_window_s: 'float' = 0.3) -> None"
       },
       "properties": {},
       "signals": {},
@@ -1278,6 +1279,11 @@
         },
         {
           "name": "probe_total_timeout_s",
+          "type": "float",
+          "kw_only": false
+        },
+        {
+          "name": "probe_model_timeout_s",
           "type": "float",
           "kw_only": false
         },
@@ -1504,7 +1510,7 @@
     "serialforge.advanced.DeviceFinder": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, profile: 'DeviceProfile') -> 'None'",
+        "__init__": "(self, profile: 'DeviceProfile | None' = None, *, models: 'Mapping[str, DeviceProfile] | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'None'",
         "find": "(self, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, *, port: 'str | None' = None) -> 'list[DeviceInfo]'",
         "cancel": "(self) -> 'None'",
         "forget": "(self, device: 'DeviceInfo') -> 'None'",
@@ -1513,6 +1519,7 @@
       "properties": {},
       "signals": {
         "probe_progress": "Signal(str, int)",
+        "model_probe_progress": "Signal(str, str, int)",
         "probe_finished": "Signal(object)"
       },
       "attributes": {}
