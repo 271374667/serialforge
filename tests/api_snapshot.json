@@ -84,33 +84,9 @@
   "classes": {
     "serialforge.SerialForge": {
       "overloads": {
-        "configure": [
-          "(self, profile: 'DeviceProfile', /) -> 'None'",
-          "(self, /, *, baudrates: 'Sequence[int]', probe: 'Spec[Any] | ProbeSpec', vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'None'",
-          "(self, /, *, baudrates: 'Sequence[int]', probe: 'str', probe_pattern: 'str', probe_timeout_s: 'float' = 1.0, vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'None'"
-        ],
-        "add": [
-          "(self, spec: 'Spec[T]', /) -> 'Spec[T]'",
-          "(self, spec: 'CommandSpec | EventSpec', /) -> 'CommandSpec | EventSpec'",
-          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', **options: 'Any') -> 'Spec[T]'",
-          "(self, request: 'str', pattern: 'str', **options: 'Any') -> 'Spec[str]'",
-          "(self, request: 'str', pattern: 'str', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'",
-          "(self, request: 'str', pattern: 'str', result_type: 'type[T]', *, name: 'str' = '', mode: 'ResponseMode' = <ResponseMode.SINGLE: 'single'>, correlation: 'Correlation' = <Correlation.EXCLUSIVE: 'exclusive'>, count: 'int' = -1, until: 'str' = '', error_pattern: 'str' = '', timeout_s: 'float | TimeoutPolicy' = 1.0, idle_timeout_s: 'float' = 0.3, total_timeout_s: 'float' = -1.0, idempotent: 'bool' = False, completion: 'MultiCompletion' = <MultiCompletion.LEGACY: 'legacy'>, parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
-          "(self, request: 'str', *, mode: 'Literal[ResponseMode.NO_REPLY]', name: 'str' = '', idempotent: 'bool' = False) -> 'Spec[Any]'",
-          "(self, *, pattern: 'str', result_type: 'type[T]', name: 'str' = '', parser: \"Callable[[str], T] | Literal['']\" = '') -> 'Spec[T]'",
-          "(self, *, pattern: 'str', name: 'str' = '', parser: \"Callable[[str], str] | Literal['']\" = '') -> 'Spec[str]'"
-        ],
-        "scan_async": [
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '') -> 'ScanCall'",
-          "(self, profile: 'DeviceProfile', /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '') -> 'ScanCall'",
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', baudrates: 'Sequence[int]', probe: 'Spec[Any] | ProbeSpec', vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'ScanCall'",
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', baudrates: 'Sequence[int]', probe: 'str', probe_pattern: 'str', probe_timeout_s: 'float' = 1.0, vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'ScanCall'"
-        ],
-        "scan_sync": [
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '') -> 'list[DeviceInfo]'",
-          "(self, profile: 'DeviceProfile', /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '') -> 'list[DeviceInfo]'",
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', baudrates: 'Sequence[int]', probe: 'Spec[Any] | ProbeSpec', vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'list[DeviceInfo]'",
-          "(self, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', baudrates: 'Sequence[int]', probe: 'str', probe_pattern: 'str', probe_timeout_s: 'float' = 1.0, vid_pid: 'Sequence[tuple[int, int]]' = (), name: 'str' = '', terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None) -> 'list[DeviceInfo]'"
+        "add_device": [
+          "(self, model: 'DeviceModel', /) -> 'DeviceModel'",
+          "(self, name: 'str', /, **fields: 'Any') -> 'DeviceModel'"
         ],
         "send_async": [
           "(self, target: 'Spec[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]'",
@@ -122,26 +98,26 @@
         ]
       },
       "methods": {
-        "__init__": "(self, profile: 'DeviceProfile | None' = None, *, log: 'LogConfig | None' = None, allow_raw_text: 'bool' = True, application: \"Literal['existing', 'core']\" = 'existing') -> 'None'",
-        "configure": "(self, profile: 'DeviceProfile | None' = None, /, **fields: 'Any') -> 'None'",
-        "add": "(self, *args: 'Any', **options: 'Any') -> 'CommandSpec | EventSpec'",
-        "remove": "(self, spec: 'CommandSpec | EventSpec', /) -> 'None'",
-        "scan_async": "(self, profile: 'DeviceProfile | None' = None, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', **fields: 'Any') -> 'ScanCall'",
-        "scan_sync": "(self, profile: 'DeviceProfile | None' = None, /, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', **fields: 'Any') -> 'list[DeviceInfo]'",
+        "__init__": "(self, *, runtime: 'RuntimeConfig | None' = None, log: 'LogConfig | None' = None, allow_raw_text: 'bool' = True, application: \"Literal['existing', 'core']\" = 'existing') -> 'None'",
+        "add_device": "(self, model: 'DeviceModel | str', /, **fields: 'Any') -> 'DeviceModel'",
+        "remove_device": "(self, name: 'str') -> 'None'",
+        "devices": "(self) -> 'tuple[DeviceModel, ...]'",
+        "scan_async": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'ScanCall'",
+        "scan_sync": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'list[DeviceInfo]'",
         "cancel_scan": "(self) -> 'None'",
         "list_devices": "(self) -> 'list[DeviceInfo]'",
-        "connect_sync": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None) -> 'None'",
-        "connect_async": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None) -> 'ConnectCall'",
+        "connect_sync": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'None'",
+        "connect_async": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'ConnectCall'",
         "disconnect": "(self) -> 'None'",
         "send_async": "(self, target: 'CommandSpec | str', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
         "send_sync": "(self, target: 'CommandSpec | str', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
-        "set_init_sequence": "(self, items: 'Sequence[CommandSpec | str]') -> 'None'",
         "set_log_config": "(self, config: 'LogConfig') -> 'None'",
         "stats": "(self) -> 'HandlerStats'",
         "check_errors": "(self) -> 'None'"
       },
       "properties": {
-        "state": "(self) -> 'ConnectionState'"
+        "state": "(self) -> 'ConnectionState'",
+        "model_name": "(self) -> 'str | None'"
       },
       "signals": {
         "received": "Signal(object)",

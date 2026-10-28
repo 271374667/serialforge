@@ -27,6 +27,7 @@ from serialforge.advanced import (
 from serialforge.connection.command_call import CommandCall
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connect_call import ConnectCall
+from serialforge.connection.device_model import DeviceModel
 from serialforge.connection.handler_core import (
     HandlerCore,
     normalize_connect_target,
@@ -104,8 +105,8 @@ class SerialForge(QObject):
 
     def __init__(
         self,
-        profile: DeviceProfile | None = None,
         *,
+        runtime: RuntimeConfig | None = None,
         log: LogConfig | None = None,
         allow_raw_text: bool = True,
         application: Literal["existing", "core"] = "existing",
@@ -161,8 +162,9 @@ class SerialForge(QObject):
             self._run_dispatch, Qt.ConnectionType.QueuedConnection
         )
         app.aboutToQuit.connect(self.disconnect)
-        if profile is not None:
-            self.configure(profile)
+        self._models: dict[str, DeviceModel] = {}
+        self._model_name: str | None = None
+        self._runtime: RuntimeConfig = runtime or RuntimeConfig()
 
     @Slot(object)
     def _run_dispatch(self, action: Callable[[], None]) -> None:
@@ -327,115 +329,75 @@ class SerialForge(QObject):
         """Return current connection state without processing Qt events."""
         return self._core.state if self._core else ConnectionState.DISCONNECTED
 
-    @overload
-    def configure(self, profile: DeviceProfile, /) -> None: ...
-
-    @overload
-    def configure(
-        self,
-        /,
-        *,
-        baudrates: Sequence[int],
-        probe: Spec[Any] | ProbeSpec,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> None: ...
-
-    @overload
-    def configure(
-        self,
-        /,
-        *,
-        baudrates: Sequence[int],
-        probe: str,
-        probe_pattern: str,
-        probe_timeout_s: float = 1.0,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> None: ...
-
-    def configure(
-        self, profile: DeviceProfile | None = None, /, **fields: Any
-    ) -> None:
-        """Replace idle configuration while preserving declaration identity.
-
-        Pass either an existing profile or required baudrates/probe fields.
-        A text probe also requires probe_pattern. Heartbeat -1 disables it.
-        Configuration changes are rejected during scan, connection or sends.
-        """
-        if profile is not None and fields:
-            raise ConfigError(
-                "profile cannot be combined with configuration fields"
-            )
-        if profile is None:
-            options = dict(fields)
-            probe = options.get("probe")
-            if isinstance(probe, str):
-                if "probe_pattern" not in options:
-                    raise ConfigError("text probe requires probe_pattern")
-                options["probe"] = Spec(
-                    probe,
-                    options.pop("probe_pattern"),
-                    timeout_s=options.pop("probe_timeout_s", 1.0),
-                )
-            elif "probe_pattern" in options or "probe_timeout_s" in options:
-                raise ConfigError("probe object cannot have text probe options")
-            heartbeat = options.pop("heartbeat_s", -1.0)
-            if (
-                type(heartbeat) not in (int, float)
-                or not math.isfinite(heartbeat)
-                or (heartbeat <= 0 and heartbeat != -1)
-            ):
-                raise ConfigError(
-                    "heartbeat_s must be -1 or finite positive seconds"
-                )
-            options["heartbeat_s"] = None if heartbeat == -1 else heartbeat
-            options["name"] = options.get("name") or None
-            profile = DeviceProfile(**options)
-        if not isinstance(profile, DeviceProfile):
-            raise ConfigError("profile must be DeviceProfile")
+    def _require_idle(self) -> None:
+        """Guard model edits against in-flight lifecycle and command work."""
+        if QThread.currentThread() != self.thread():
+            raise ConfigError("modify devices on the Qt main thread")
         with self._lock:
-            if (
-                self._scanning
-                or self._connecting
-                or (
-                    self._async_scan_active
-                    and threading.current_thread() is not self._async_thread
-                )
-                or (
-                    self._async_connect_active
-                    and threading.current_thread()
-                    is not self._async_connect_thread
-                )
-                or self._calls
-                or self._submitting
-                or (
-                    self._core is not None
-                    and self._core._worker is not None
-                    and self._core._worker.isRunning()
-                )
-                or self.state
-                not in (ConnectionState.DISCONNECTED, ConnectionState.FAILED)
-            ):
-                raise ConfigError(
-                    "configuration requires a disconnected idle facade"
-                )
+            if (self._scanning or self._connecting or self._async_scan_active
+                or self._async_connect_active or self._calls or self._submitting
+                or self.state in (ConnectionState.CONNECTING, ConnectionState.RECONNECTING)):
+                raise ConfigError("device changes require an idle facade")
+
+    @overload
+    def add_device(self, model: DeviceModel, /) -> DeviceModel: ...
+
+    @overload
+    def add_device(self, name: str, /, **fields: Any) -> DeviceModel: ...
+
+    def add_device(self, model: DeviceModel | str, /, **fields: Any) -> DeviceModel:
+        """Register a model or construct it once from a name and transport fields."""
+        self._require_idle()
+        if isinstance(model, str):
+            model = DeviceModel(model, **fields)
+        elif not isinstance(model, DeviceModel) or fields:
+            raise ConfigError("add_device accepts a model or a name with fields")
+        with self._lock:
+            if model.name in self._models:
+                raise ConfigError(f"duplicate device model: {model.name!r}")
+            self._models[model.name] = model
+            model._guards.append(self._require_idle)
+        return model
+
+    def remove_device(self, name: str) -> None:
+        """Unregister an idle, inactive model without unsealing the object."""
+        self._require_idle()
+        with self._lock:
+            model = self._models.get(name)
+            if model is None:
+                raise ConfigError(f"unknown device model: {name!r}")
+            if self._model_name == name:
+                raise ConfigError("cannot remove the active device model")
+            del self._models[name]
+            model._guards.remove(self._require_idle)
+
+    def devices(self) -> tuple[DeviceModel, ...]:
+        """Return registered models in registration order."""
+        with self._lock:
+            return tuple(self._models.values())
+
+    @property
+    def model_name(self) -> str | None:
+        """Return the most recently activated model, including after disconnect."""
+        return self._model_name
+
+    def _select_models(self, name: str | None) -> tuple[DeviceModel, ...]:
+        """Resolve a scan selection before performing any serial I/O."""
+        if not self._models:
+            raise ConfigError("add_device before scan/connect")
+        if name is None:
+            return tuple(self._models.values())
+        if name not in self._models:
+            raise ConfigError(f"unknown device model: {name!r}")
+        return (self._models[name],)
+
+    def _activate_model(self, model: DeviceModel) -> None:
+        """Install only this model's registry, transport profile and initialization."""
+        with self._lock:
+            model._seal()
+            profile = model.profile
             candidate = CommandRegistry(profile.terminator)
-            candidate.register(*self._registry.commands, *self._registry.events)
+            candidate.register(*model.commands, *model.events)
             receive_framing = profile.framing or FramingConfig(
                 terminator=profile.terminator.encode(profile.encoding)
             )
@@ -458,188 +420,26 @@ class SerialForge(QObject):
                 direct,
             )
             if self._core is not None:
-                core.set_init_sequence(list(self._core._init_sequence))
                 self._core.disconnect()
                 app = QCoreApplication.instance()
                 assert app is not None
                 app.aboutToQuit.disconnect(self._core.disconnect)
                 self._core.deleteLater()
+            core.set_init_sequence(list(model.init_sequence))
+            self._model_name = model.name
             self._profile = profile
             self._registry = candidate
             self._core = core
             self._receive_framing = receive_framing
             self._receive_splitters.clear()
 
-    @overload
-    def add(self, spec: Spec[T], /) -> Spec[T]: ...
 
-    @overload
-    def add(
-        self, spec: CommandSpec | EventSpec, /
-    ) -> CommandSpec | EventSpec: ...
 
-    @overload
-    def add(
-        self, request: str, pattern: str, result_type: type[T], **options: Any
-    ) -> Spec[T]: ...
 
-    @overload
-    def add(self, request: str, pattern: str, **options: Any) -> Spec[str]: ...
-
-    @overload
-    def add(
-        self,
-        request: str,
-        pattern: str,
-        *,
-        name: str = "",
-        mode: ResponseMode = ResponseMode.SINGLE,
-        correlation: Correlation = Correlation.EXCLUSIVE,
-        count: int = -1,
-        until: str = "",
-        error_pattern: str = "",
-        timeout_s: float | TimeoutPolicy = 1.0,
-        idle_timeout_s: float = 0.3,
-        total_timeout_s: float = -1.0,
-        idempotent: bool = False,
-        completion: MultiCompletion = MultiCompletion.LEGACY,
-        parser: Callable[[str], str] | Literal[""] = "",
-    ) -> Spec[str]: ...
-
-    @overload
-    def add(
-        self,
-        request: str,
-        pattern: str,
-        result_type: type[T],
-        *,
-        name: str = "",
-        mode: ResponseMode = ResponseMode.SINGLE,
-        correlation: Correlation = Correlation.EXCLUSIVE,
-        count: int = -1,
-        until: str = "",
-        error_pattern: str = "",
-        timeout_s: float | TimeoutPolicy = 1.0,
-        idle_timeout_s: float = 0.3,
-        total_timeout_s: float = -1.0,
-        idempotent: bool = False,
-        completion: MultiCompletion = MultiCompletion.LEGACY,
-        parser: Callable[[str], T] | Literal[""] = "",
-    ) -> Spec[T]: ...
-
-    @overload
-    def add(
-        self,
-        request: str,
-        *,
-        mode: Literal[ResponseMode.NO_REPLY],
-        name: str = "",
-        idempotent: bool = False,
-    ) -> Spec[Any]: ...
-
-    @overload
-    def add(
-        self,
-        *,
-        pattern: str,
-        result_type: type[T],
-        name: str = "",
-        parser: Callable[[str], T] | Literal[""] = "",
-    ) -> Spec[T]: ...
-
-    @overload
-    def add(
-        self,
-        *,
-        pattern: str,
-        name: str = "",
-        parser: Callable[[str], str] | Literal[""] = "",
-    ) -> Spec[str]: ...
-
-    def add(self, *args: Any, **options: Any) -> CommandSpec | EventSpec:
-        """Register an existing declaration or construct one from fields."""
-        if args and isinstance(args[0], (CommandSpec, EventSpec)):
-            if len(args) != 1 or options:
-                raise CommandError(
-                    "spec object cannot be combined with declaration fields"
-                )
-            spec = args[0]
-        else:
-            spec = Spec(*args, **options)
-        with self._lock:
-            self._registry.register(spec)
-        return spec
-
-    def remove(self, spec: CommandSpec | EventSpec, /) -> None:
-        """Remove the exact declaration from future routing."""
-        with self._lock:
-            self._registry.unregister(spec)
-
-    @overload
-    def scan_async(
-        self, /, *, mode: ScanMode = ScanMode.ALL, port: str = ""
-    ) -> ScanCall: ...
-
-    @overload
-    def scan_async(
-        self,
-        profile: DeviceProfile,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-    ) -> ScanCall: ...
-
-    @overload
-    def scan_async(
-        self,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        baudrates: Sequence[int],
-        probe: Spec[Any] | ProbeSpec,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> ScanCall: ...
-
-    @overload
-    def scan_async(
-        self,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        baudrates: Sequence[int],
-        probe: str,
-        probe_pattern: str,
-        probe_timeout_s: float = 1.0,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> ScanCall: ...
 
     def scan_async(
-        self,
-        profile: DeviceProfile | None = None,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        **fields: Any,
+        self, *, mode: ScanMode = ScanMode.ALL, port: str = "",
+        model: str | None = None,
     ) -> ScanCall:
         """Start a scan in a worker thread and return its call handle.
 
@@ -660,22 +460,17 @@ class SerialForge(QObject):
                 or self._async_connect_active
             ):
                 raise ConfigError("scan or connection is already active")
-            if profile is None and not fields and self._profile is None:
-                raise ConfigError("configure before scanning")
+            self._select_models(model)
             call = ScanCall(dispatch=self._dispatch, cancel=self.cancel_scan)
             self._async_scan = call
             self._async_scan_active = True
-            options = dict(fields)
 
             def run_scan() -> None:
                 error: Exception | None = None
                 devices: list[DeviceInfo] = []
                 try:
                     devices = self._scan_request(
-                        profile,
-                        mode,
-                        port,
-                        options,
+                        mode, port, model,
                         cancel_event=call._cancel_event,
                     )
                 except BaseException as exc:  # pylint: disable=broad-exception-caught
@@ -715,71 +510,13 @@ class SerialForge(QObject):
             raise
         return call
 
-    @overload
-    def scan_sync(
-        self, /, *, mode: ScanMode = ScanMode.ALL, port: str = ""
-    ) -> list[DeviceInfo]: ...
 
-    @overload
-    def scan_sync(
-        self,
-        profile: DeviceProfile,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-    ) -> list[DeviceInfo]: ...
 
-    @overload
-    def scan_sync(
-        self,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        baudrates: Sequence[int],
-        probe: Spec[Any] | ProbeSpec,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> list[DeviceInfo]: ...
 
-    @overload
-    def scan_sync(
-        self,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        baudrates: Sequence[int],
-        probe: str,
-        probe_pattern: str,
-        probe_timeout_s: float = 1.0,
-        vid_pid: Sequence[tuple[int, int]] = (),
-        name: str = "",
-        terminator: str = "\r\n",
-        encoding: str = "utf-8",
-        echo: bool = False,
-        heartbeat_s: float = -1.0,
-        serial: SerialConfig | None = None,
-        framing: FramingConfig | None = None,
-        runtime: RuntimeConfig | None = None,
-    ) -> list[DeviceInfo]: ...
 
     def scan_sync(
-        self,
-        profile: DeviceProfile | None = None,
-        /,
-        *,
-        mode: ScanMode = ScanMode.ALL,
-        port: str = "",
-        **fields: Any,
+        self, *, mode: ScanMode = ScanMode.ALL, port: str = "",
+        model: str | None = None,
     ) -> list[DeviceInfo]:
         """Disconnect, apply optional configuration, then scan for devices.
 
@@ -791,14 +528,13 @@ class SerialForge(QObject):
         uses the same two observation signals; TX bytes do not identify
         concurrent ports.
         """
-        return self._scan_request(profile, mode, port, dict(fields))
+        return self._scan_request(mode, port, model)
 
     def _scan_request(
         self,
-        profile: DeviceProfile | None,
         mode: ScanMode,
         port: str,
-        fields: dict[str, Any],
+        model: str | None,
         *,
         cancel_event: threading.Event | None = None,
     ) -> list[DeviceInfo]:
@@ -826,13 +562,10 @@ class SerialForge(QObject):
             raise
         with self._lock:
             self._connecting = False
-            if profile is not None or fields:
-                if profile is not None:
-                    self.configure(profile)
-                else:
-                    self.configure(**fields)
-            if self._profile is None:
-                raise ConfigError("configure before scanning")
+            models = self._select_models(model)
+            for candidate_model in models:
+                candidate_model._seal()
+            profile = models[0].profile
             if (
                 self._scanning
                 or self._connecting
@@ -842,7 +575,7 @@ class SerialForge(QObject):
                 not in (ConnectionState.DISCONNECTED, ConnectionState.FAILED)
             ):
                 raise ConfigError("scan requires a disconnected idle facade")
-            finder = DeviceFinder(self._profile)
+            finder = DeviceFinder(profile)
             finder._preserve_cancel = True
             finder._raw_received = self._on_raw_receive
             finder._raw_sent = self._on_raw_sent
@@ -853,7 +586,8 @@ class SerialForge(QObject):
         if cancel_event is not None and cancel_event.is_set():
             finder.cancel()
         try:
-            return finder.find(mode, port=port or None)
+            return [replace(hit, model_name=models[0].name)
+                    for hit in finder.find(mode, port=port or None)]
         finally:
             with self._lock:
                 self._receive_splitters.clear()
@@ -887,7 +621,8 @@ class SerialForge(QObject):
         return enumerate_ports()
 
     def connect_sync(
-        self, target: DeviceInfo | list[DeviceInfo] | None = None
+        self, target: DeviceInfo | list[DeviceInfo] | None = None,
+        *, model: str | None = None,
     ) -> None:
         """Close the previous session, then block until the target is ready.
 
@@ -901,10 +636,11 @@ class SerialForge(QObject):
                 keeps its first entry; None or an empty list discovers
                 devices automatically using the saved configuration.
         """
-        self._connect_request(normalize_connect_target(target))
+        self._connect_request(normalize_connect_target(target), model=model)
 
     def connect_async(
-        self, target: DeviceInfo | list[DeviceInfo] | None = None
+        self, target: DeviceInfo | list[DeviceInfo] | None = None,
+        *, model: str | None = None,
     ) -> ConnectCall:
         """Start a connection in a worker thread and return its call handle.
 
@@ -921,7 +657,7 @@ class SerialForge(QObject):
         """
         resolved = normalize_connect_target(target)
         with self._lock:
-            self._require_core()
+            self._select_models(model)
             if (
                 self._scanning
                 or self._connecting
@@ -941,7 +677,7 @@ class SerialForge(QObject):
                 device: DeviceInfo | None = None
                 try:
                     device = self._connect_request(
-                        resolved,
+                        resolved, model=model,
                         cancel_event=call._cancel_event,
                     )
                 except BaseException as exc:  # pylint: disable=broad-exception-caught
@@ -985,12 +721,15 @@ class SerialForge(QObject):
         self,
         target: DeviceInfo | None,
         *,
+        model: str | None = None,
         cancel_event: threading.Event | None = None,
     ) -> DeviceInfo:
         """Run one blocking connection after reserving the facade lifecycle."""
         async_worker = threading.current_thread() is self._async_connect_thread
         with self._lock:
-            core = self._require_core()
+            models = self._select_models(model)
+            if target is not None and model is not None:
+                raise ConfigError("model and target are mutually exclusive")
             if (
                 self._scanning
                 or self._connecting
@@ -1007,6 +746,11 @@ class SerialForge(QObject):
             self.disconnect()
             if cancel_event is not None and cancel_event.is_set():
                 raise SerialForgeError("connection attempt was cancelled")
+            selected = self._models.get(target.model_name) if target is not None and target.model_name else models[0]
+            if selected is None:
+                raise ConfigError("target model is not registered")
+            self._activate_model(selected)
+            core = self._require_core()
             core.connect(target)
         finally:
             with self._lock:
@@ -1062,7 +806,7 @@ class SerialForge(QObject):
     def _require_core(self) -> HandlerCore:
         """Reject operations that require an unset profile."""
         if self._core is None:
-            raise ConfigError("configure the device before this operation")
+            raise ConfigError("connect a device model before this operation")
         return self._core
 
     @overload
@@ -1222,10 +966,6 @@ class SerialForge(QObject):
         if not call._done_event.wait(wait_timeout_s):
             call._expire()
         return call.result()
-
-    def set_init_sequence(self, items: Sequence[CommandSpec | str]) -> None:
-        """Set registered initialization commands run on open and reconnect."""
-        self._require_core().set_init_sequence(list(items))
 
     def set_log_config(self, config: LogConfig) -> None:
         """Change private logging policy without adding public log signals."""
