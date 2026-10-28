@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # Approved declaration overloads form one immutable schema; exact type checks
 # reject booleans, and the custom constructor replaces legacy inference.
-# pylint: disable=too-many-instance-attributes,too-many-arguments,super-init-not-called,unidiomatic-typecheck,too-many-branches,too-many-statements
+# pylint: disable=too-many-instance-attributes,too-many-arguments,super-init-not-called,unidiomatic-typecheck,too-many-branches,too-many-statements,too-many-locals
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field

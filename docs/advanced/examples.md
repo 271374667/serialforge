@@ -1,6 +1,6 @@
 # 完整示例
 
-> 这四个脚本像全家桶套餐，不需要你一次性吃完。挑一个最贴近你项目需求的，跑一遍，再回头看代码。
+先选与你项目最接近的示例运行，再对照代码接入自己的设备。
 
 所有示例都依赖仓库自带的虚拟串口设备引擎（`examples/virtual_device.py`），在任何电脑上拉下代码就能直接跑，完全不需要真实硬件。
 
@@ -15,6 +15,7 @@
 | `examples/advanced/async_callbacks.py` | **推荐生产主干**：集中声明 + 异步扫描连接 + 主线程闭包消费 + STREAM 采集与取消 | 绝大多数标准化桌面 GUI 软件的骨架 |
 | `examples/advanced/auto_connect.py` | 扫描参数（VID/PID 过滤、`FIRST_MATCH` 先到先得）与三种连接入口 | 需要自动化寻机、即插即用的现场测试工具 |
 | `examples/advanced/quick_start.py` | 五种对话模式全家福（单收、多收、流式、主动上报、无回复） | 协议复杂、同时包含采集与控制的设备 |
+| `examples/advanced/multi_models.py` | 两个型号共享 READ?，配对扫描并切换命令集 | 多型号设备接入 |
 | `examples/advanced/interactive.py` | 带实时命令提示符的交互式控制台控制终端 | 需要在控制台里手动敲指令排错的场景 |
 
 用 `uv` 可以一键启动它们：

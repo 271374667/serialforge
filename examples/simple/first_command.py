@@ -27,14 +27,15 @@ def main() -> int:
 
     with device.attached():
         forge = SerialForge()
-        version = forge.add(VERSION)
-        devices = forge.scan_sync(
+        model = forge.add_device(
+            "virtual",
             baudrates=[device.baud_rate],
-            probe=version,
+            probe=VERSION,
             vid_pid=device.vid_pid,
-            # 真机保留默认的 0.3 秒稳定等待；示例设为 0 只为省时间。
             serial=SerialConfig(settle_time_s=0),
         )
+        version = model.add(VERSION)
+        devices = forge.scan_sync()
         if not devices:
             print("没有找到设备")
             return 1

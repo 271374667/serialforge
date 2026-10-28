@@ -36,7 +36,14 @@ class AsyncCallbackDemo:
         self._application = QCoreApplication.instance() or QCoreApplication([])
         self._device = VirtualDevice()
         self._forge = SerialForge()
-        self.VERSION = self._forge.add(VERSION)
+        self._model = self._forge.add_device(
+            "virtual",
+            baudrates=[self._device.baud_rate],
+            probe=VERSION,
+            vid_pid=self._device.vid_pid,
+            serial=SerialConfig(settle_time_s=0),
+        )
+        self.VERSION = self._model.add(VERSION)
         self._connected = False
         self._result: Message[VersionInfo] | None = None
         self._failed = False
@@ -70,12 +77,7 @@ class AsyncCallbackDemo:
                 on_connected
             )
 
-        self._forge.scan_async(
-            baudrates=[self._device.baud_rate],
-            probe=self.VERSION,
-            vid_pid=self._device.vid_pid,
-            serial=SerialConfig(settle_time_s=0),
-        ).add_done_callback(on_devices)
+        self._forge.scan_async().add_done_callback(on_devices)
         self._wait(lambda: self._connected or self._failed, 15.0)
 
     def _ask_version(self) -> None:

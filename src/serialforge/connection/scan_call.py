@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# Keep callback delivery semantics explicit and aligned with ConnectCall.
+# pylint: disable=duplicate-code
 import inspect
 import threading
 from collections.abc import Callable

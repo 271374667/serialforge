@@ -4,7 +4,7 @@
 
 1. 声明集中一处：建好 ``SerialForge()`` 后立刻把协议里的命令全部 ``add(...)``
    存成属性，每个命令只创建一次，之后只引用这个对象。
-2. 扫描与连接都在后台：``scan_async(baudrates=..., probe=..., vid_pid=...)``
+2. 扫描与连接都在后台：``scan_async()``
    的闭包在主线程收到设备列表，再用 ``connect_async(devices[0])`` 连接；
    给 ``vid_pid`` 时名单外的端口在打开前就会被跳过，扫描更快。
 3. 发送与消费写在同一个函数里：``send_async(命令).add_done_callback(闭包)``，
@@ -59,12 +59,20 @@ class AsyncCallbackDemo:
         # SerialForge 构造时就会检查 Qt 应用是否存在，所以先建它。
         self._application = QCoreApplication.instance() or QCoreApplication([])
         self._device = VirtualDevice()
-        # 不再手工拼 DeviceProfile：扫描时把波特率、探针和 VID/PID 一起给全。
+        # 型号保存波特率、探针和 VID/PID；扫描只负责选择型号。
         self._forge = SerialForge()
+        self._model = self._forge.add_device(
+            "virtual",
+            baudrates=[self._device.baud_rate],
+            probe=VERSION,
+            vid_pid=self._device.vid_pid,
+            serial=SerialConfig(settle_time_s=0),
+        )
         # ① 声明集中一处：命令表和这几十行一一对应，发送处只引用对象。
-        self.VERSION = self._forge.add(VERSION)
-        self.MONITOR = self._forge.add(MONITOR)
-        self.STOP = self._forge.add(STOP)
+        self.VERSION = self._model.add(VERSION)
+        self.MONITOR = self._model.add(MONITOR)
+        self.STOP = self._model.add(STOP)
+        self.SILENT = self._model.add("NoAnswer", r"ANSWER \d+")
         # 闭包收到的 Message、以及非空原始接收行。
         self._callbacks: list[Message[Any]] = []
         self._raw: list[Message[Any]] = []
@@ -109,14 +117,7 @@ class AsyncCallbackDemo:
                 on_connect_done
             )
 
-        self._forge.scan_async(
-            baudrates=[self._device.baud_rate],
-            probe=self.VERSION,
-            # 只打开这个 USB 身份的端口；省略则探测全部串口，靠探针确认。
-            vid_pid=self._device.vid_pid,
-            # 真机请保留默认的 0.3 秒开串口稳定等待；示例设为 0 只为省时间。
-            serial=SerialConfig(settle_time_s=0),
-        ).add_done_callback(on_scan_done)
+        self._forge.scan_async().add_done_callback(on_scan_done)
         # 脚本里自己泵事件等结果；真实应用由 app.exec() 驱动这些闭包。
         self._wait_until(
             lambda: self._connected or self._connect_error,
@@ -154,7 +155,7 @@ class AsyncCallbackDemo:
         print("\n=== 2. 超时不回调，失败从 result() 重抛 ===")
         self._callbacks.clear()
         # 声明写在使用方这一侧；虚拟设备不认识这条请求，永远等不到回复。
-        silent = self._forge.add("NoAnswer", r"ANSWER \d+")
+        silent = self.SILENT
 
         def on_done(message: Message[str]) -> None:
             """这条闭包只会在成功时执行；超时不会进来。"""

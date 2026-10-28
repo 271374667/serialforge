@@ -1,5 +1,7 @@
 # 流式与主动上报
 
+本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
+
 > 普通命令是“问答”，流式采集是“开水龙头”，而主动上报是“设备突然自己按了门铃”。
 
 绝大多数指令是回合制的：你问一嘴，设备答一嘴。但工业现场往往有两种打破回合制的特殊情况：
@@ -16,8 +18,8 @@ SerialForge 为这两种非回合制场景提供了原生的处理模型。
 
 ```python
 # 声明流式指令
-START_STREAM = forge.add("START_STREAM", r"ADC:\s*(?P<val>\d+)", result_type=int, mode=ResponseMode.STREAM)
-STOP_STREAM = forge.add("STOP", mode=ResponseMode.NO_REPLY)
+START_STREAM = model.add("START_STREAM", r"ADC:\s*(?P<val>\d+)", result_type=int, mode=ResponseMode.STREAM)
+STOP_STREAM = model.add("STOP", mode=ResponseMode.NO_REPLY)
 
 # 发起长达 60 秒的流式采集
 ticket = forge.send_async(START_STREAM, timeout_s=60.0)
@@ -57,7 +59,7 @@ stop_call.add_done_callback(lambda _: ticket.cancel())
 
 ```python
 # 声明一个由设备自发推送的报警事件
-TEMP_ALARM = forge.add(
+TEMP_ALARM = model.add(
     pattern=r"ALARM:\s*(?P<sensor>\w+)\s+(?P<temp>[\d\.]+)",
     result_type=dict,
 )

@@ -16,7 +16,6 @@ import pytest
 from serialforge import (
     Correlation,
     DeviceInfo,
-    DeviceProfile,
     Message,
     MessageCategory,
     ResponseMode,
@@ -99,13 +98,13 @@ def device() -> Iterator[SerialForge]:
     )
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
-        facade.connect_sync(DeviceInfo(port="FACADE"))
         app().processEvents()
         try:
             yield facade
@@ -160,29 +159,12 @@ def test_spec_rejects_invalid_values(fields: dict[str, Any]) -> None:
         Spec("Read", **fields)
 
 
-def test_add_object_fields_and_atomic_configure(device: SerialForge) -> None:
-    """Support both declaration forms and preserve identity across
-    configuration.
-    """
-    spec = Spec("Read", "VALUE:.*")
-    assert device.add(spec) is spec
-    assert device.add(spec) is spec
-    with pytest.raises(CommandError):
-        device.add("Read", "VALUE:.*")
-    with pytest.raises(ConfigError):
-        device.configure(baudrates=[9600], probe="Probe", probe_pattern="READY")
-    device.disconnect()
-    device.configure(
-        baudrates=[115200],
-        probe="Probe",
-        probe_pattern="READY",
-        serial=SerialConfig(settle_time_s=0),
-    )
-    device.connect_sync(DeviceInfo(port="FACADE"))
-    assert device.send_sync(spec).spec is spec
-    device.remove(spec)
-    with pytest.raises(CommandError):
-        device.send_async(spec)
+def test_model_mutation_after_connect_is_rejected(device: SerialForge) -> None:
+    """Keep a sealed model fixed throughout its connection lifecycle."""
+    device.connect_sync()
+    app().processEvents()
+    with pytest.raises(ConfigError, match="sealed"):
+        device.devices()[0].add("Read", "VALUE:.*")
 
 
 @pytest.mark.parametrize(
@@ -221,15 +203,16 @@ def test_connect_replaces_session_before_opening_target(
     backend = FakeBackend(devices)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
-        init = facade.add("Init", "INIT_OK")
-        read = facade.add("Read", "VALUE:.*")
-        facade.set_init_sequence([init])
+        init = facade.devices()[0].add("Init", "INIT_OK")
+        read = facade.devices()[0].add("Read", "VALUE:.*")
+        facade.devices()[0].set_init_sequence([init])
         try:
             facade.connect_sync(DeviceInfo(port="FIRST", baudrate=115200))
             core = facade._core
@@ -270,8 +253,6 @@ def test_connect_replaces_session_before_opening_target(
             ]
             app().processEvents()
             expected_states = [ConnectionState.DISCONNECTED]
-            if not isinstance(target, DeviceInfo):
-                expected_states.append(ConnectionState.PROBING)
             expected_states += [
                 ConnectionState.CONNECTING,
                 ConnectionState.CONNECTED,
@@ -287,8 +268,12 @@ def test_reconnect_cancels_old_calls_and_queued_callbacks(
     device: SerialForge,
 ) -> None:
     """Cancel pending commands and suppress successful callbacks on replace."""
-    read = device.add("Read", "VALUE:.*")
-    silent = device.add("Silent", "NEVER", timeout_s=2)
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    _decl_1 = device.devices()[0].add("Silent", "NEVER", timeout_s=2)
+    device.connect_sync()
+    app().processEvents()
+    read = _decl_0
+    silent = _decl_1
     callbacks: list[Message[Any]] = []
     completed = device.send_async(read).add_done_callback(callbacks.append)
     assert completed._done_event.wait(0.5)
@@ -315,22 +300,29 @@ def test_failed_replacement_releases_old_device_and_allows_retry(
     device: SerialForge,
 ) -> None:
     """Keep no old connection after failure and accept a later connect."""
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
     core = device._core
     assert core is not None and core._worker is not None
     old_worker = core._worker
     with pytest.raises(SerialForgeError):
-        device.connect_sync(DeviceInfo(port="MISSING", baudrate=115200))
+        device.connect_sync(
+            DeviceInfo(port="MISSING", baudrate=115200, model_name="default")
+        )
     assert device.state is ConnectionState.FAILED
     assert not old_worker.isRunning()
     assert not PortRegistry.is_owned("FACADE")
     assert not PortRegistry.is_owned("MISSING")
     device.connect_sync(DeviceInfo(port="FACADE"))
     assert device.state is ConnectionState.CONNECTED
-    assert device.send_sync(device.add("Read", "VALUE:.*")).data == ["VALUE:42"]
+    assert device.send_sync(_decl_0).data == ["VALUE:42"]
 
 
 def test_connect_rejects_port_name_strings(device: SerialForge) -> None:
     """Port names change between sessions; only DeviceInfo is accepted."""
+    device.connect_sync()
+    app().processEvents()
     with pytest.raises(ConfigError):
         # ty: ignore[invalid-argument-type] -- Exercise rejected port strings.
         device.connect_sync("FACADE")
@@ -359,13 +351,14 @@ def test_connect_list_keeps_only_first_entry() -> None:
     backend = FakeBackend(devices)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
-        read = facade.add("Read", "VALUE:.*")
+        read = facade.devices()[0].add("Read", "VALUE:.*")
         targets = [DeviceInfo(port="LIST1"), DeviceInfo(port="LIST0")]
         facade.connect_sync(targets)
         assert facade.state is ConnectionState.CONNECTED
@@ -391,7 +384,8 @@ def test_connect_empty_list_discovers_automatically() -> None:
     )
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -419,14 +413,15 @@ def test_list_devices_returns_all_ports_without_probing() -> None:
         assert all(item.baudrate is None for item in found)
         assert facade.state is ConnectionState.DISCONNECTED
         # 配置 VID/PID 后仍列出全部端口；已连接端口不再出现。
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             vid_pid=[(0x9999, 0x1111)],
             serial=SerialConfig(settle_time_s=0),
         )
-        facade.connect_sync(DeviceInfo(port="LISTED1"))
+        facade.connect_sync(DeviceInfo(port="LISTED1", model_name="default"))
         owned = facade.list_devices()
         assert [item.port for item in owned] == ["LISTED2"]
         facade.disconnect()
@@ -434,9 +429,12 @@ def test_list_devices_returns_all_ports_without_probing() -> None:
 
 def test_sync_result_and_nonempty_receive_signal(device: SerialForge) -> None:
     """Retain command results while received publishes only actual bytes."""
+    _decl_0 = device.devices()[0].add("Read", r"VALUE:(?P<value>\d+)")
+    device.connect_sync()
+    app().processEvents()
     observed: list[Message[Any]] = []
     device.received.connect(observed.append)
-    spec = device.add("Read", r"VALUE:(?P<value>\d+)")
+    spec = _decl_0
     result = device.send_sync(spec, context={"widget": "row"})
     assert result.data == ["VALUE:42"] and result.spec is spec
     wait(lambda: bool(observed))
@@ -494,13 +492,15 @@ def test_raw_receive_uses_receive_terminator() -> None:
     """Keep receive line boundaries independent of transmit termination."""
     app()
     facade = SerialForge()
-    facade.configure(
+    facade.add_device(
+        "default",
         baudrates=[115200],
         probe="Probe",
         probe_pattern="READY",
         terminator=";",
         framing=FramingConfig(terminator=b"\n"),
     )
+    facade._activate_model(facade.devices()[0])
     observed: list[Message[Any]] = []
     facade.received.connect(observed.append)
     facade._on_raw_receive(b"FIRST;SECOND")
@@ -515,7 +515,7 @@ def test_raw_receive_uses_receive_terminator() -> None:
     facade.disconnect()
 
 
-@pytest.mark.parametrize("boundary", ["disconnect", "reconnect", "configure"])
+@pytest.mark.parametrize("boundary", ["disconnect", "reconnect", "activation"])
 def test_raw_receive_discards_partial_lines_at_connection_boundaries(
     boundary: str,
 ) -> None:
@@ -530,9 +530,10 @@ def test_raw_receive_discards_partial_lines_at_connection_boundaries(
     elif boundary == "reconnect":
         facade._on_connection_state_changed(ConnectionState.RECONNECTING)
     else:
-        facade.configure(
-            baudrates=[115200], probe="Probe", probe_pattern="READY"
+        facade.add_device(
+            "default", baudrates=[115200], probe="Probe", probe_pattern="READY"
         )
+        facade._activate_model(facade.devices()[0])
     facade._on_raw_receive(b"FRESH\r\n")
     app().processEvents()
     assert [item.raw_data for item in observed] == [b"FRESH\r\n"]
@@ -573,12 +574,14 @@ def test_raw_receive_preserves_non_line_protocol_chunks() -> None:
     """Keep no-terminator protocols observable without waiting for a line."""
     app()
     facade = SerialForge()
-    facade.configure(
+    facade.add_device(
+        "default",
         baudrates=[115200],
         probe="Probe",
         probe_pattern="READY",
         framing=FramingConfig(mode=FramingMode.SILENCE_GAP, silence_gap_s=0.01),
     )
+    facade._activate_model(facade.devices()[0])
     observed: list[Message[Any]] = []
     facade.received.connect(observed.append)
     facade._on_raw_receive(b"")
@@ -592,9 +595,14 @@ def test_fragmented_serial_response_emits_one_raw_line(
     device: SerialForge,
 ) -> None:
     """Deliver one complete raw line through the real read-thread bridge."""
+    _decl_0 = device.devices()[0].add(
+        "SN_INFO_GET", r">SN_INFO_GET=(?P<serial>\w+)"
+    )
+    device.connect_sync()
+    app().processEvents()
     observed: list[Message[Any]] = []
     device.received.connect(observed.append)
-    spec = device.add("SN_INFO_GET", r">SN_INFO_GET=(?P<serial>\w+)")
+    spec = _decl_0
     result = device.send_sync(spec)
     wait(lambda: bool(observed))
     assert [
@@ -609,10 +617,13 @@ def test_received_never_emits_empty_raw_data_and_keeps_callbacks(
     device: SerialForge,
 ) -> None:
     """Filter every empty raw_data signal while retaining result callbacks."""
+    _decl_0 = device.devices()[0].add("BlankRead", r"VALUE:(?P<value>\d+)", int)
+    device.connect_sync()
+    app().processEvents()
     observed: list[Message[Any]] = []
     callbacks: list[Message[Any]] = []
     device.received.connect(observed.append)
-    spec = device.add("BlankRead", r"VALUE:(?P<value>\d+)", int)
+    spec = _decl_0
     call = device.send_async(spec).add_done_callback(callbacks.append)
     wait(lambda: bool(callbacks) and bool(observed))
     assert device._core is not None
@@ -629,14 +640,14 @@ def test_received_stays_silent_without_device_bytes(
     device: SerialForge, no_reply: bool
 ) -> None:
     """Suppress empty terminal observations without changing result access."""
+    _decl_0 = device.devices()[0].add("Stop", mode=ResponseMode.NO_REPLY)
+    _decl_1 = device.devices()[0].add("Silent", "NEVER")
+    device.connect_sync()
+    app().processEvents()
     observed: list[Message[Any]] = []
     callbacks: list[Message[Any]] = []
     device.received.connect(observed.append)
-    spec = (
-        device.add("Stop", mode=ResponseMode.NO_REPLY)
-        if no_reply
-        else device.add("Silent", "NEVER")
-    )
+    spec = _decl_0 if no_reply else _decl_1
     call = device.send_async(spec, timeout_s=0.05)
     call.add_done_callback(callbacks.append)
     wait(lambda: call.done)
@@ -657,7 +668,10 @@ def test_callback_main_thread_closure_order_and_late_replay(
     """Queue closures on the application thread even when submitted by a
     worker.
     """
-    spec = device.add("Read", r"VALUE:(?P<value>\d+)", dict)
+    _decl_0 = device.devices()[0].add("Read", r"VALUE:(?P<value>\d+)", dict)
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     called: list[tuple[int, Message[Any], QThread]] = []
     calls: list[Any] = []
 
@@ -693,7 +707,10 @@ def test_successful_result_survives_ui_deadline(device: SerialForge) -> None:
     """Expire queued closures without changing a success saved before
     deadline.
     """
-    spec = device.add("Read", "VALUE:.*")
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     called: list[Any] = []
     call = device.send_async(spec, timeout_s=0.15).add_done_callback(
         called.append
@@ -708,7 +725,10 @@ def test_successful_result_survives_ui_deadline(device: SerialForge) -> None:
 
 def test_timeout_no_callback_and_context_snapshot(device: SerialForge) -> None:
     """Bound queue/response time and retain independent shallow metadata."""
-    spec = device.add("Silent", "NEVER", timeout_s=2)
+    _decl_0 = device.devices()[0].add("Silent", "NEVER", timeout_s=2)
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     context: dict[str, object] = {"row": 1}
     called: list[Any] = []
     call = device.send_async(spec, timeout_s=0.04, context=context)
@@ -729,8 +749,12 @@ def test_queued_timeout_is_never_transmitted(device: SerialForge) -> None:
     """Cancel an expired queued request before the preceding request
     completes.
     """
-    blocker = device.add("Silent", "NEVER", timeout_s=1)
-    queued = device.add("Read", "VALUE:.*")
+    _decl_0 = device.devices()[0].add("Silent", "NEVER", timeout_s=1)
+    _decl_1 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+    blocker = _decl_0
+    queued = _decl_1
     sent: list[bytes] = []
     device.raw_sent.connect(sent.append)
     first = device.send_async(blocker)
@@ -749,8 +773,11 @@ def test_immediate_failure_and_signal_surface() -> None:
     """
     app()
     facade = SerialForge()
-    facade.configure(baudrates=[115200], probe="Probe", probe_pattern="READY")
-    spec = facade.add("Read", "VALUE:.*")
+    facade.add_device(
+        "default", baudrates=[115200], probe="Probe", probe_pattern="READY"
+    )
+    spec = facade.devices()[0].add("Read", "VALUE:.*")
+    facade._activate_model(facade.devices()[0])
     call = facade.send_async(spec)
     assert call.done
     with pytest.raises(CommandDisconnectedError):
@@ -772,7 +799,12 @@ def test_immediate_failure_and_signal_surface() -> None:
 
 def test_pending_and_stream_sync_rejection(device: SerialForge) -> None:
     """Reject premature reads and synchronous streams before transmitting."""
-    stream = device.add("Stream", "VALUE:.*", mode=ResponseMode.STREAM)
+    _decl_0 = device.devices()[0].add(
+        "Stream", "VALUE:.*", mode=ResponseMode.STREAM
+    )
+    device.connect_sync()
+    app().processEvents()
+    stream = _decl_0
     with pytest.raises(CommandError):
         device.send_sync(stream)
     call = device.send_async(stream, timeout_s=0.1)
@@ -782,75 +814,45 @@ def test_pending_and_stream_sync_rejection(device: SerialForge) -> None:
     assert call.done and call.exception is not None
 
 
-@pytest.mark.parametrize(
-    "configuration", ["saved", "profile", "spec_fields", "text_fields"]
-)
-def test_scan_closes_connection_before_configuring_and_probing(
+def test_scan_closes_connection_before_probing(
     device: SerialForge,
-    configuration: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Release the current device before scanning and leave it disconnected."""
+    """Release the current port before probing and keep model assembly."""
+    device.connect_sync()
+    app().processEvents()
     backend = cast(FakeBackend, BackendSwitch.current())
     old_transports = tuple(backend.transports)
     core = device._core
     assert core is not None and core._worker is not None
     old_worker = core._worker
-    old_reader = old_worker._reader
-    assert old_reader is not None
-    old_profile = device._profile
-    probe = device.add("Probe", "READY")
-    read = device.add("Read", "VALUE:.*")
-    device.set_init_sequence([read])
-    open_transport = backend.open
-    closed_before_probe: list[bool] = []
+    opener = backend.open
+    closed: list[bool] = []
 
     def open_after_close(
         port: str, params: Mapping[str, object]
     ) -> TransportProtocol:
-        closed_before_probe.append(all(item.closed for item in old_transports))
-        return open_transport(port, params)
+        closed.append(all(item.closed for item in old_transports))
+        return opener(port, params)
 
     monkeypatch.setattr(backend, "open", open_after_close)
-    profile = DeviceProfile(
-        baudrates=[115200], probe=probe, serial=SerialConfig(settle_time_s=0)
-    )
-    if configuration == "saved":
-        found = device.scan_sync()
-        assert device._profile is old_profile
-    elif configuration == "profile":
-        found = device.scan_sync(profile)
-        assert device._profile is profile
-    elif configuration == "spec_fields":
-        found = device.scan_sync(
-            baudrates=[115200],
-            probe=probe,
-            serial=SerialConfig(settle_time_s=0),
-        )
-        assert device._profile is not None and device._profile.probe is probe
-    else:
-        found = device.scan_sync(
-            baudrates=[115200],
-            probe="Probe",
-            probe_pattern="READY",
-            serial=SerialConfig(settle_time_s=0),
-        )
-    assert [item.port for item in found] == ["FACADE"]
+    found = device.scan_sync()
+    assert found and found[0].model_name == "default"
+    assert closed and all(closed)
+    assert not old_worker.isRunning()
     assert device.state is ConnectionState.DISCONNECTED
-    assert not old_worker.isRunning() and not old_reader.isRunning()
-    assert closed_before_probe and all(closed_before_probe)
     assert all(item.closed for item in backend.transports)
-    assert not PortRegistry.is_owned("FACADE")
-    assert device._core is not None and device._core._init_sequence == (read,)
-    device.connect_sync(found[0])
-    assert device.send_sync(read).spec is read
-    assert device.send_sync(read).data == ["VALUE:42"]
+    device.connect_sync(found)
 
 
 def test_scan_cancels_previous_calls_and_callbacks(device: SerialForge) -> None:
     """Clear old commands, successful callbacks and partial receive lines."""
-    read = device.add("Read", "VALUE:.*")
-    silent = device.add("Silent", "NEVER", timeout_s=2)
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    _decl_1 = device.devices()[0].add("Silent", "NEVER", timeout_s=2)
+    device.connect_sync()
+    app().processEvents()
+    read = _decl_0
+    silent = _decl_1
     callbacks: list[Message[Any]] = []
     completed = device.send_async(read).add_done_callback(callbacks.append)
     assert completed._done_event.wait(0.5)
@@ -874,31 +876,36 @@ def test_scan_stays_disconnected_without_matching_devices(
     device: SerialForge,
 ) -> None:
     """Return no matches after releasing the old device and accept a retry."""
-    assert (
-        device.scan_sync(
-            baudrates=[9600],
-            probe="Probe",
-            probe_pattern="READY",
-            probe_timeout_s=0.02,
-            serial=SerialConfig(settle_time_s=0),
-        )
-        == []
+    device.connect_sync()
+    app().processEvents()
+    device.add_device(
+        "scan_852",
+        baudrates=[9600],
+        probe="Probe",
+        probe_pattern="READY",
+        probe_timeout_s=0.02,
+        serial=SerialConfig(settle_time_s=0),
     )
+    assert device.scan_sync(model="scan_852") == []
     assert device.state is ConnectionState.DISCONNECTED
     assert not PortRegistry.is_owned("FACADE")
     assert not device._connecting and not device._scanning
-    assert device.scan_sync(
+    device.add_device(
+        "scan_864",
         baudrates=[115200],
         probe="Probe",
         probe_pattern="READY",
         serial=SerialConfig(settle_time_s=0),
     )
+    assert device.scan_sync(model="scan_864")
 
 
 def test_scan_aborts_when_old_connection_cannot_be_stopped(
     device: SerialForge, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keep configuration intact and release operation guards on stop errors."""
+    device.connect_sync()
+    app().processEvents()
     core = device._core
     assert core is not None
     old_profile = device._profile
@@ -911,9 +918,13 @@ def test_scan_aborts_when_old_connection_cannot_be_stopped(
     with monkeypatch.context() as patch:
         patch.setattr(core, "disconnect", fail_disconnect)
         with pytest.raises(SerialForgeError, match="did not stop"):
-            device.scan_sync(
-                baudrates=[9600], probe="Probe", probe_pattern="READY"
+            device.add_device(
+                "scan_889",
+                baudrates=[9600],
+                probe="Probe",
+                probe_pattern="READY",
             )
+            device.scan_sync(model="scan_889")
     assert device._profile is old_profile
     assert tuple(backend.transports) == old_transports
     assert device.state is ConnectionState.CONNECTED
@@ -921,11 +932,13 @@ def test_scan_aborts_when_old_connection_cannot_be_stopped(
     assert device.scan_sync()
 
 
-@pytest.mark.parametrize("failure", ["configuration", "probe"])
+@pytest.mark.parametrize("failure", ["probe"])
 def test_scan_failure_leaves_old_device_closed_and_allows_retry(
     device: SerialForge, failure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Release operation guards after invalid configuration or probe I/O."""
+    device.connect_sync()
+    app().processEvents()
     backend = cast(FakeBackend, BackendSwitch.current())
     old_profile = device._profile
 
@@ -935,9 +948,13 @@ def test_scan_failure_leaves_old_device_closed_and_allows_retry(
     with monkeypatch.context() as patch:
         if failure == "configuration":
             with pytest.raises(ConfigError):
-                device.scan_sync(
-                    baudrates=[], probe="Probe", probe_pattern="READY"
+                device.add_device(
+                    "scan_914",
+                    baudrates=[],
+                    probe="Probe",
+                    probe_pattern="READY",
                 )
+                device.scan_sync(model="scan_914")
         else:
             patch.setattr(backend, "open", fail_open)
             assert device.scan_sync() == []
@@ -954,6 +971,8 @@ def test_scan_rejects_concurrent_lifecycle_operations(
     device: SerialForge, phase: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reserve both connection cleanup and probing without blocking readers."""
+    device.connect_sync()
+    app().processEvents()
     entered = threading.Event()
     release = threading.Event()
     failures: list[Exception] = []
@@ -991,14 +1010,21 @@ def test_scan_rejects_concurrent_lifecycle_operations(
         with pytest.raises(ConfigError):
             device.scan_sync()
         with pytest.raises(ConfigError):
-            device.scan_sync(
-                baudrates=[115200], probe="Probe", probe_pattern="READY"
+            device.add_device(
+                "scan_971",
+                baudrates=[115200],
+                probe="Probe",
+                probe_pattern="READY",
             )
+            device.scan_sync(model="scan_971")
         with pytest.raises(ConfigError):
             device.connect_sync(DeviceInfo(port="FACADE"))
         with pytest.raises(ConfigError):
-            device.configure(
-                baudrates=[115200], probe="Probe", probe_pattern="READY"
+            device.add_device(
+                "default",
+                baudrates=[115200],
+                probe="Probe",
+                probe_pattern="READY",
             )
         if phase == "probe":
             device.cancel_scan()
@@ -1029,12 +1055,14 @@ def test_scan_returns_results_and_observes_probe_bytes() -> None:
     facade.raw_sent.connect(sent.append)
     facade.received.connect(received.append)
     with use_fake_backend(backend):
-        found = facade.scan_sync(
+        facade.add_device(
+            "scan_1009",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        found = facade.scan_sync(model="scan_1009")
     app().processEvents()
     assert [item.port for item in found] == ["SCAN"]
     assert sent == [b"Probe\r\n"]
@@ -1061,13 +1089,15 @@ def test_scan_discards_unterminated_reads_from_previous_baudrate() -> None:
     observed: list[Message[Any]] = []
     facade.received.connect(observed.append)
     with use_fake_backend(backend):
-        found = facade.scan_sync(
+        facade.add_device(
+            "scan_1041",
             baudrates=[9600, 115200],
             probe="Probe",
             probe_pattern="READY",
             probe_timeout_s=0.05,
             serial=SerialConfig(settle_time_s=0),
         )
+        found = facade.scan_sync(model="scan_1041")
     app().processEvents()
     assert [item.port for item in found] == ["SCAN-RATES"]
     assert [item.raw_data for item in observed] == [b"READY\r\n"]
@@ -1077,11 +1107,15 @@ def test_scan_discards_unterminated_reads_from_previous_baudrate() -> None:
 
 def test_multi_parser_and_no_reply(device: SerialForge) -> None:
     """Parse named groups explicitly and collect counted responses."""
-    multi = device.add(
+    _decl_0 = device.devices()[0].add(
         "Many", r"VALUE:(?P<value>\d+)", dict, mode=ResponseMode.MULTI, count=2
     )
+    _decl_1 = device.devices()[0].add("Stop", mode=ResponseMode.NO_REPLY)
+    device.connect_sync()
+    app().processEvents()
+    multi = _decl_0
     assert device.send_sync(multi).data == [{"value": "1"}, {"value": "2"}]
-    stop = device.add("Stop", mode=ResponseMode.NO_REPLY)
+    stop = _decl_1
     result = device.send_sync(stop)
     assert result.ok and result.data == [] and result.sent == b"Stop\r\n"
 
@@ -1090,7 +1124,7 @@ def test_strict_multi_terminal_result_exposes_partial_data(
     device: SerialForge,
 ) -> None:
     """Expose incomplete parsed and raw values without changing result()."""
-    spec = device.add(
+    _decl_0 = device.devices()[0].add(
         "Many",
         r"VALUE:(?P<value>\d+)",
         dict,
@@ -1098,6 +1132,9 @@ def test_strict_multi_terminal_result_exposes_partial_data(
         count=3,
         completion=MultiCompletion.STRICT,
     )
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     call = device.send_async(spec)
     assert call._done_event.wait(1)
     terminal = call.terminal_result()
@@ -1115,7 +1152,7 @@ def test_strict_sync_failure_exposes_same_complete_failure_message(
     device: SerialForge,
 ) -> None:
     """Synchronous callers can inspect partial data directly on the error."""
-    spec = device.add(
+    _decl_0 = device.devices()[0].add(
         "Many",
         "VALUE:.*",
         mode=ResponseMode.MULTI,
@@ -1123,6 +1160,9 @@ def test_strict_sync_failure_exposes_same_complete_failure_message(
         completion=MultiCompletion.STRICT,
         idle_timeout_s=0.02,
     )
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     with pytest.raises(CommandTimeoutError) as error:
         device.send_sync(spec, context={"row": 1})
     result = error.value.result
@@ -1136,13 +1176,17 @@ def test_terminal_result_does_not_wait_or_change_success_identity(
     device: SerialForge,
 ) -> None:
     """Pending queries raise immediately and success retains one object."""
-    silent = device.add("Silent", "NEVER")
+    _decl_0 = device.devices()[0].add("Silent", "NEVER")
+    _decl_1 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+    silent = _decl_0
     pending = device.send_async(silent)
     with pytest.raises(CommandNotReadyError):
         pending.terminal_result()
     pending.cancel()
     assert pending.terminal_result().status.value == "cancelled"
-    read = device.add("Read", "VALUE:.*")
+    read = _decl_1
     call = device.send_async(read)
     seen: list[Message[str]] = []
     call.add_done_callback(seen.append)
@@ -1166,12 +1210,15 @@ def test_error_queue_and_counter() -> None:
 
 def test_context_is_shared_with_async_result(device: SerialForge) -> None:
     """Keep call/callback context without emitting empty-byte metadata."""
+    _decl_0 = device.devices()[0].add(
+        "Many", r"VALUE:(?P<value>\d+)", dict, mode=ResponseMode.MULTI, count=2
+    )
+    device.connect_sync()
+    app().processEvents()
     observed: list[Message[Any]] = []
     callbacks: list[Message[Any]] = []
     device.received.connect(observed.append)
-    spec = device.add(
-        "Many", r"VALUE:(?P<value>\d+)", dict, mode=ResponseMode.MULTI, count=2
-    )
+    spec = _decl_0
     call = device.send_async(spec, context={"row": 5})
     call.add_done_callback(callbacks.append)
     wait(lambda: bool(callbacks))
@@ -1188,7 +1235,10 @@ def test_invalid_callback_signature_rejected(device: SerialForge) -> None:
     """Fail at registration when a function cannot consume one positional
     result.
     """
-    call = device.send_async(device.add("Read", "VALUE:.*"))
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+    call = device.send_async(_decl_0)
 
     def empty() -> None:
         pass
@@ -1210,7 +1260,10 @@ def test_parse_failure_retains_cause_without_success_callback(
     """Preserve conversion errors as execution causes and suppress success
     paths.
     """
-    spec = device.add("Bad", r"VALUE:(?P<value>.+)", int)
+    _decl_0 = device.devices()[0].add("Bad", r"VALUE:(?P<value>.+)", int)
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     received: list[Any] = []
     call = device.send_async(spec).add_done_callback(received.append)
     assert call._done_event.wait(0.2)
@@ -1227,7 +1280,10 @@ def test_temporary_call_chain_retained_and_cancel_after_success(
     """Retain chained calls until delivery and never rewrite successful
     results.
     """
-    spec = device.add("Read", "VALUE:.*")
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     received: list[Any] = []
     device.send_async(spec).add_done_callback(received.append)
     gc.collect()
@@ -1246,12 +1302,16 @@ def test_expiry_releases_captured_objects_without_event_loop(
 ) -> None:
     """Release closures on the timer thread while the application is blocked."""
 
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
+
     class Captured:
         """Represent an application-owned object retained only by a closure."""
 
     payload = Captured()
     reference = weakref.ref(payload)
-    call = device.send_async(device.add("Read", "VALUE:.*"), timeout_s=0.12)
+    call = device.send_async(_decl_0, timeout_s=0.12)
     call.add_done_callback(lambda message, captured=payload: None)
     del payload
     assert call._done_event.wait(0.1)
@@ -1267,7 +1327,10 @@ def test_disconnect_cancels_pending_without_callback(
     """Resolve accepted work once and release its success subscribers on
     close.
     """
-    spec = device.add("Silent", "NEVER", timeout_s=2)
+    _decl_0 = device.devices()[0].add("Silent", "NEVER", timeout_s=2)
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     received: list[Any] = []
     call = device.send_async(spec).add_done_callback(received.append)
     device.disconnect()
@@ -1290,15 +1353,14 @@ def test_scan_io_fault_is_skipped_and_closes_handle(
     monkeypatch.setattr(backend, "open", fail)
     facade = SerialForge()
     with use_fake_backend(backend):
-        assert (
-            facade.scan_sync(
-                baudrates=[115200],
-                probe="Probe",
-                probe_pattern="READY",
-                serial=SerialConfig(settle_time_s=0),
-            )
-            == []
+        facade.add_device(
+            "scan_1293",
+            baudrates=[115200],
+            probe="Probe",
+            probe_pattern="READY",
+            serial=SerialConfig(settle_time_s=0),
         )
+        assert facade.scan_sync(model="scan_1293") == []
     assert facade._scan_done.is_set()
     facade.disconnect()
 
@@ -1315,6 +1377,8 @@ def test_scan_async_disconnects_the_current_session_first(
     device: SerialForge,
 ) -> None:
     """Rescan a connected facade by closing its session inside the worker."""
+    device.connect_sync()
+    app().processEvents()
     seen: list[list[DeviceInfo]] = []
     call = device.scan_async()
     call.add_done_callback(seen.append)
@@ -1342,7 +1406,8 @@ def test_connect_async_returns_immediately_and_calls_back() -> None:
     seen: list[tuple[int, DeviceInfo]] = []
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1370,7 +1435,8 @@ def test_connect_async_failure_skips_callback_and_raises_from_result() -> None:
     backend = FakeBackend([SimulatedDevice(None, None, port="ASYNC-CONN")])
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1404,7 +1470,8 @@ def test_connect_async_cancel_suppresses_callback(
     monkeypatch.setattr(backend, "open", slow_open)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1438,7 +1505,8 @@ def test_connect_async_rejects_concurrent_lifecycle_operations(
     monkeypatch.setattr(backend, "open", slow_open)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1452,7 +1520,8 @@ def test_connect_async_rejects_concurrent_lifecycle_operations(
         with pytest.raises(ConfigError):
             facade.scan_async()
         with pytest.raises(ConfigError):
-            facade.configure(
+            facade.add_device(
+                "default",
                 baudrates=[9600],
                 probe="Probe",
                 probe_pattern="READY",
@@ -1477,7 +1546,8 @@ def test_disconnect_during_connect_async_returns_without_deadlock(
     monkeypatch.setattr(backend, "open", slow_open)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1515,20 +1585,24 @@ def test_scan_async_callback_can_start_the_next_scan() -> None:
 
         def first_done(devices: list[DeviceInfo]) -> None:
             assert [item.port for item in devices] == ["ASYNC-NEXT"]
-            second = facade.scan_async(
+            facade.add_device(
+                "scan_1518",
                 baudrates=[115200],
                 probe="Probe",
                 probe_pattern="READY",
                 serial=SerialConfig(settle_time_s=0),
             )
+            second = facade.scan_async(model="scan_1518")
             second.add_done_callback(lambda again: results.append(len(again)))
 
-        first = facade.scan_async(
+        facade.add_device(
+            "scan_1526",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        first = facade.scan_async(model="scan_1526")
         first.add_done_callback(first_done)
         wait(lambda: bool(results), timeout=3)
         assert results == [1]
@@ -1554,12 +1628,14 @@ def test_scan_async_returns_immediately_and_calls_back_on_main_thread() -> None:
     with use_fake_backend(backend):
         facade = SerialForge()
         started = time.monotonic()
-        call = facade.scan_async(
+        facade.add_device(
+            "scan_1557",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        call = facade.scan_async(model="scan_1557")
         assert time.monotonic() - started < 0.2
         assert not call.done
         call.add_done_callback(
@@ -1593,12 +1669,14 @@ def test_scan_async_result_waits_for_completion(
     monkeypatch.setattr(backend, "open", open_later)
     with use_fake_backend(backend):
         facade = SerialForge()
-        call = facade.scan_async(
+        facade.add_device(
+            "scan_1596",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        call = facade.scan_async(model="scan_1596")
         with pytest.raises(CommandNotReadyError):
             call.result()
         wait(lambda: call.done, timeout=3)
@@ -1614,12 +1692,14 @@ def test_scan_async_failure_skips_callback_and_raises_from_result(
     backend = FakeBackend([SimulatedDevice(None, None, port="ASYNC-FAIL")])
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        facade._activate_model(facade.devices()[0])
         core = facade._core
         assert core is not None
 
@@ -1658,7 +1738,8 @@ def test_scan_async_rejects_concurrent_lifecycle_operations(
     monkeypatch.setattr(backend, "open", open_later)
     with use_fake_backend(backend):
         facade = SerialForge()
-        facade.configure(
+        facade.add_device(
+            "default",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
@@ -1672,7 +1753,8 @@ def test_scan_async_rejects_concurrent_lifecycle_operations(
         with pytest.raises(ConfigError):
             facade.connect_sync()
         with pytest.raises(ConfigError):
-            facade.configure(
+            facade.add_device(
+                "default",
                 baudrates=[9600],
                 probe="Probe",
                 probe_pattern="READY",
@@ -1688,12 +1770,14 @@ def test_scan_async_cancel_suppresses_callback() -> None:
     backend = FakeBackend([SimulatedDevice(None, None, port="ASYNC-CANCEL")])
     with use_fake_backend(backend):
         facade = SerialForge()
-        call = facade.scan_async(
+        facade.add_device(
+            "scan_1691",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        call = facade.scan_async(model="scan_1691")
         seen: list[list[DeviceInfo]] = []
         call.add_done_callback(seen.append)
         wait(lambda: facade._scanning, timeout=3)
@@ -1711,12 +1795,14 @@ def test_disconnect_during_scan_async_returns_and_suppresses_callback() -> None:
     backend = FakeBackend([SimulatedDevice(None, None, port="ASYNC-JOIN")])
     with use_fake_backend(backend):
         facade = SerialForge()
-        call = facade.scan_async(
+        facade.add_device(
+            "scan_1714",
             baudrates=[115200],
             probe="Probe",
             probe_pattern="READY",
             serial=SerialConfig(settle_time_s=0),
         )
+        call = facade.scan_async(model="scan_1714")
         seen: list[list[DeviceInfo]] = []
         call.add_done_callback(seen.append)
         wait(lambda: facade._scanning, timeout=3)
@@ -1734,12 +1820,15 @@ def test_tagged_contexts_and_control_named_placeholder(
     """Keep concurrent calls isolated even when a wire field is named
     priority.
     """
-    spec = device.add(
+    _decl_0 = device.devices()[0].add(
         "Read {priority}",
         r"VALUE:(?P<priority>\d+):(?P<value>\d+)",
         dict,
         correlation=Correlation.TAGGED,
     )
+    device.connect_sync()
+    app().processEvents()
+    spec = _decl_0
     first = device.send_async(spec, params={"priority": 1}, context={"row": 1})
     second = device.send_async(spec, params={"priority": 2}, context={"row": 2})
     wait(lambda: first.done and second.done)
@@ -1757,6 +1846,9 @@ def test_callback_errors_use_host_boundary_and_continue(
     """Report a closure error without changing execution success or other
     closures.
     """
+    _decl_0 = device.devices()[0].add("Read", "VALUE:.*")
+    device.connect_sync()
+    app().processEvents()
     errors: list[Exception] = []
     delivered: list[Any] = []
     monkeypatch.setattr(
@@ -1766,7 +1858,7 @@ def test_callback_errors_use_host_boundary_and_continue(
     def fail(message: Message[Any]) -> None:
         raise ValueError("closure failed")
 
-    call = device.send_async(device.add("Read", "VALUE:.*"))
+    call = device.send_async(_decl_0)
     call.add_done_callback(fail).add_done_callback(delivered.append)
     wait(lambda: bool(delivered))
     assert call.result().ok

@@ -1,5 +1,7 @@
 # 发送、回调与取消
 
+本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
+
 > 发送一条指令就像在餐厅下单：你可以站在柜台死等，也可以拿个叫号牌回座位喝茶。
 
 在上位机代码里，发送只是故事的开头。更关键的是：指令怎么带动态参数？结果回包时怎么更新对应的 UI 控件？如果网络或者线路卡住了，程序该怎么优雅地退场？
@@ -29,7 +31,7 @@ call.add_done_callback(lambda msg: self.label.setText(str(msg.data[0])))
 
 ```python
 # 声明时在 request 里写上 {channel} 和 {voltage}
-SET_VOLT = forge.add("SET_CH {channel} {voltage:.2f}", r"OK")
+SET_VOLT = model.add("SET_CH {channel} {voltage:.2f}", r"OK")
 
 # 发送时用 params 传入具体的数值
 forge.send_async(
@@ -79,7 +81,7 @@ def on_status_returned(self, msg: Message[dict]):
 from serialforge.advanced import CommandPriority
 
 # 停机指令直接加塞，并且 mode=NO_REPLY 表示发完就走，不等设备回包
-STOP = forge.add("EMERGENCY_STOP", mode=ResponseMode.NO_REPLY)
+STOP = model.add("EMERGENCY_STOP", mode=ResponseMode.NO_REPLY)
 
 forge.send_async(STOP, priority=CommandPriority.URGENT)
 ```

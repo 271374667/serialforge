@@ -123,7 +123,7 @@ class FakeTransport:
     def configure(self, params: Mapping[str, object]) -> None:
         """Apply another model's simulated serial parameters on this handle."""
         rate = params.get("baudrate")
-        if isinstance(rate, int):
+        if isinstance(rate, int) and rate != self._baudrate:
             self.set_baudrate(rate)
 
     def set_baudrate(self, baudrate: int) -> None:

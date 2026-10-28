@@ -1,5 +1,7 @@
 # 声明与响应模式
 
+本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
+
 > 声明就是替你的上位机起草一份“协议契约”：我发什么指令、你回什么规则、收到后怎么自动打包成 Python 对象。
 
 在传统的串口代码里，我们经常看到这样的场景：几十个不同功能的地方散落着类似 `ser.write(b"READ\r\n")`，紧接着后面跟着几行 `ser.readline().decode().strip().split(",")`。一旦下位机固件改了一个字母，满屏的字符串切片瞬间翻车。
@@ -16,19 +18,19 @@ SerialForge 提倡**集中声明**：把所有和协议相关的细节写在一�
 from serialforge import ResponseMode, Spec
 
 # 1. 最简单的单发单收文本命令
-PING = forge.add("PING", r"PONG")
+PING = model.add("PING", r"PONG")
 
 # 2. 带占位符参数的控制命令
-SET_SPEED = forge.add("SET_RPM {rpm}", r"OK")
+SET_SPEED = model.add("SET_RPM {rpm}", r"OK")
 
 # 3. 自动解析为结构化数据的采集命令
-READ_ADC = forge.add("READ_ADC", r"ADC:\s*(?P<val>[\d\.]+)", result_type=float)
+READ_ADC = model.add("READ_ADC", r"ADC:\s*(?P<val>[\d\.]+)", result_type=float)
 
 # 4. 只发不等的停机指令
-STOP = forge.add("STOP", mode=ResponseMode.NO_REPLY)
+STOP = model.add("STOP", mode=ResponseMode.NO_REPLY)
 
 # 5. 设备自发推送的报警事件（没有 request，只有 pattern）
-ALARM = forge.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
+ALARM = model.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
 ```
 
 关于细节的贴心设计：
@@ -54,7 +56,7 @@ ALARM = forge.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
 
 - **定数读取（`count=N`）**：明确知道设备会回固定行数。
   ```python
-  READ_CHANNELS = forge.add(
+  READ_CHANNELS = model.add(
       "READ_ALL",
       r"CH\d+:\s*(?P<val>[\d\.]+)",
       dict,
@@ -64,7 +66,7 @@ ALARM = forge.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
   ```
 - **哨兵标记读取（`until="END"`）**：行数不固定，以特定的结束标志行收尾。
   ```python
-  DUMP_LOG = forge.add(
+  DUMP_LOG = model.add(
       "DUMP",
       r".+",
       mode=ResponseMode.MULTI,
@@ -87,7 +89,7 @@ ALARM = forge.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
 如果你的正则捕获组提取的是数值，只要写 `result_type=int` 或 `result_type=float`，库会自动找到第一个捕获组并调用类型转换：
 
 ```python
-GET_TEMP = forge.add("GET_TEMP", r"TEMP:\s*(?P<temp>[\d\.]+)", result_type=float)
+GET_TEMP = model.add("GET_TEMP", r"TEMP:\s*(?P<temp>[\d\.]+)", result_type=float)
 
 msg = forge.send_sync(GET_TEMP)
 temp = msg.data[0]
@@ -98,7 +100,7 @@ print(temp + 1.5)  # 直接当 float 用，无需手动 float(raw_str)
 当一行数据包含好几个字段时，用命名捕获组配上 `result_type=dict`：
 
 ```python
-GET_STATUS = forge.add(
+GET_STATUS = model.add(
     "STATUS",
     r"STATE:(?P<state>\w+)\s+ERR:(?P<err>\d+)",
     result_type=dict,
@@ -127,7 +129,7 @@ class DeviceReport:
     mode: WorkMode
 
 # 正则的命名捕获组名称对应 dataclass 属性名
-QUERY_REPORT = forge.add(
+QUERY_REPORT = model.add(
     "REPORT",
     r"RPM:(?P<rpm>\d+)\s+V:(?P<voltage>[\d\.]+)\s+MODE:(?P<mode>\w+)",
     result_type=DeviceReport,
@@ -148,7 +150,7 @@ def parse_hex_crc(raw: str) -> dict:
     # 自定义解码与校验逻辑...
     return {"val": payload[0]}
 
-CUSTOM_CMD = forge.add("GET_RAW", r"[0-9A-F]+", parser=parse_hex_crc)
+CUSTOM_CMD = model.add("GET_RAW", r"[0-9A-F]+", parser=parse_hex_crc)
 ```
 
 ---

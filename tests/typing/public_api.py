@@ -13,18 +13,21 @@ from serialforge.advanced import (
 
 def check(forge: SerialForge) -> None:
     """Check inferred and explicit result types through both send paths."""
+    model = forge.add_device(
+        "pump", baudrates=[9600], probe="ID?", probe_pattern="PUMP"
+    )
     text = Spec("Read", "VALUE:.*")
     integer = Spec("ReadInt", r"(?P<value>\d+)", int)
     assert_type(text, Spec[str])
     assert_type(text.timeout_s, float | TimeoutPolicy)
     assert_type(integer, Spec[int])
-    assert_type(forge.add(text), Spec[str])
-    assert_type(forge.add("Other", "TEXT"), Spec[str])
-    assert_type(forge.add("OtherInt", r"(?P<value>\d+)", int), Spec[int])
+    assert_type(model.add(text), Spec[str])
+    assert_type(model.add("Other", "TEXT"), Spec[str])
+    assert_type(model.add("OtherInt", r"(?P<value>\d+)", int), Spec[int])
     assert_type(forge.send_async(integer), CommandCall[int])
     assert_type(forge.send_sync(text), Message[str])
-    assert_type(forge.add(pattern="EVENT"), Spec[str])
-    multi = forge.add(
+    assert_type(model.add(pattern="EVENT"), Spec[str])
+    multi = model.add(
         "ReadMany",
         r"VALUE:(?P<value>\d+)",
         int,

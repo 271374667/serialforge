@@ -10,7 +10,9 @@ from serialforge.errors import CommandError, ConfigError
 
 def model(name: str = "pump") -> DeviceModel:
     """Create a model without acquiring serial or Qt resources."""
-    return DeviceModel(name, baudrates=[9600], probe="ID?", probe_pattern="PUMP")
+    return DeviceModel(
+        name, baudrates=[9600], probe="ID?", probe_pattern="PUMP"
+    )
 
 
 def test_model_preserves_identity_and_snapshots() -> None:
@@ -79,8 +81,18 @@ def test_empty_names_fail(name: str) -> None:
 
 def test_profile_and_probe_options_are_exclusive() -> None:
     original = model()
-    assert DeviceModel("other", profile=original.profile).profile is original.profile
+    assert (
+        DeviceModel("other", profile=original.profile).profile
+        is original.profile
+    )
     with pytest.raises(ConfigError):
+        # ty: ignore[no-matching-overload] -- Exercise forbidden field mixing.
         DeviceModel("other", profile=original.profile, baudrates=[9600])
     with pytest.raises(ConfigError):
-        DeviceModel("other", baudrates=[9600], probe=Spec("ID?", "PUMP"), probe_timeout_s=1)
+        # ty: ignore[no-matching-overload] -- Object probes reject text options.
+        DeviceModel(
+            "other",
+            baudrates=[9600],
+            probe=Spec("ID?", "PUMP"),
+            probe_timeout_s=1,
+        )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# The public facade keeps lifecycle operations and their documented overloads.
+# pylint: disable=too-many-lines
 # The facade composes private lifecycle components; explicit field overloads
 # are the approved public API, and the retained script application is shared.
 # pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,too-many-boolean-expressions,too-many-locals,global-statement
@@ -10,7 +12,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
@@ -20,9 +22,7 @@ from serialforge.advanced import (
     CommandTicket,
     FramingConfig,
     HandlerStats,
-    ProbeSpec,
     RuntimeConfig,
-    SerialConfig,
 )
 from serialforge.connection.command_call import CommandCall
 from serialforge.connection.command_registry import CommandRegistry
@@ -37,15 +37,12 @@ from serialforge.discovery import enumerate_ports
 from serialforge.discovery.device_finder import DeviceFinder
 from serialforge.enums import (
     ConnectionState,
-    Correlation,
     FramingMode,
     MessageCategory,
-    MultiCompletion,
     ResponseMode,
     ScanMode,
     SendRoute,
     SpecRole,
-    TimeoutPolicy,
 )
 from serialforge.errors import (
     CommandError,
@@ -61,7 +58,6 @@ from serialforge.models import (
     DeviceEvent,
     DeviceInfo,
     DeviceProfile,
-    EventSpec,
     LogConfig,
     _freeze_context,
 )
@@ -86,8 +82,8 @@ class SerialForge(QObject):
 
     Create on the Qt application's main thread. application="core" creates a
     retained QCoreApplication for scripts; callers still own its event loop.
-    Configure with a DeviceProfile or plain fields, then add declarations and
-    connect. scan_sync/connect_sync/send_sync block their caller and may run
+    Register DeviceModel objects, assemble their declarations, then connect.
+    scan_sync/connect_sync/send_sync block their caller and may run
     in an application worker; scan_async/connect_async return call handles
     with main-thread callbacks. received/raw_sent and done callbacks are
     queued on the main thread. Only QtCore is imported.
@@ -167,6 +163,8 @@ class SerialForge(QObject):
         app.aboutToQuit.connect(self.disconnect)
         self._models: dict[str, DeviceModel] = {}
         self._model_name: str | None = None
+        if runtime is not None and not isinstance(runtime, RuntimeConfig):
+            raise ConfigError("runtime must be RuntimeConfig")
         self._runtime: RuntimeConfig = runtime or RuntimeConfig()
 
     @Slot(object)
@@ -272,7 +270,8 @@ class SerialForge(QObject):
             source = threading.get_ident()
             self._receive_splitters.pop(source, None)
             self._probe_framings[source] = profile.framing or FramingConfig(
-                terminator=profile.terminator.encode(profile.encoding))
+                terminator=profile.terminator.encode(profile.encoding)
+            )
 
     def _on_raw_receive(self, data: bytes) -> None:
         """Join LINE reads before delivery, retaining the receive terminator.
@@ -283,7 +282,9 @@ class SerialForge(QObject):
         if not data:
             return
         with self._lock:
-            framing = self._probe_framings.get(threading.get_ident(), self._receive_framing)
+            framing = self._probe_framings.get(
+                threading.get_ident(), self._receive_framing
+            )
             if framing.mode is FramingMode.LINE:
                 source = threading.get_ident()
                 splitter = self._receive_splitters.get(source)
@@ -345,9 +346,16 @@ class SerialForge(QObject):
         if QThread.currentThread() != self.thread():
             raise ConfigError("modify devices on the Qt main thread")
         with self._lock:
-            if (self._scanning or self._connecting or self._async_scan_active
-                or self._async_connect_active or self._calls or self._submitting
-                or self.state in (ConnectionState.CONNECTING, ConnectionState.RECONNECTING)):
+            if (
+                self._scanning
+                or self._connecting
+                or self._async_scan_active
+                or self._async_connect_active
+                or any(not call.done for call in self._calls.values())
+                or self._submitting
+                or self.state
+                in (ConnectionState.CONNECTING, ConnectionState.RECONNECTING)
+            ):
                 raise ConfigError("device changes require an idle facade")
 
     @overload
@@ -356,13 +364,29 @@ class SerialForge(QObject):
     @overload
     def add_device(self, name: str, /, **fields: Any) -> DeviceModel: ...
 
-    def add_device(self, model: DeviceModel | str, /, **fields: Any) -> DeviceModel:
-        """Register a model or construct it once from a name and transport fields."""
+    @overload
+    def add_device(self, /, *, name: str, **fields: Any) -> DeviceModel: ...
+
+    def add_device(
+        self,
+        model: DeviceModel | str | None = None,
+        /,
+        *,
+        name: str | None = None,
+        **fields: Any,
+    ) -> DeviceModel:
+        """Register a model, or construct it once from name and fields."""
         self._require_idle()
+        if name is not None:
+            if model is not None:
+                raise ConfigError("provide a model or name, not both")
+            model = name
         if isinstance(model, str):
             model = DeviceModel(model, **fields)
         elif not isinstance(model, DeviceModel) or fields:
-            raise ConfigError("add_device accepts a model or a name with fields")
+            raise ConfigError(
+                "add_device accepts a model or a name with fields"
+            )
         with self._lock:
             if model.name in self._models:
                 raise ConfigError(f"duplicate device model: {model.name!r}")
@@ -389,7 +413,7 @@ class SerialForge(QObject):
 
     @property
     def model_name(self) -> str | None:
-        """Return the most recently activated model, including after disconnect."""
+        """Return the last activated model, including after disconnect."""
         return self._model_name
 
     def _select_models(self, name: str | None) -> tuple[DeviceModel, ...]:
@@ -398,12 +422,12 @@ class SerialForge(QObject):
             raise ConfigError("add_device before scan/connect")
         if name is None:
             return tuple(self._models.values())
-        if name not in self._models:
+        if not isinstance(name, str) or name not in self._models:
             raise ConfigError(f"unknown device model: {name!r}")
         return (self._models[name],)
 
     def _activate_model(self, model: DeviceModel) -> None:
-        """Install only this model's registry, transport profile and initialization."""
+        """Install this model's registry, profile and initialization."""
         with self._lock:
             model._seal()
             profile = model.profile
@@ -415,6 +439,7 @@ class SerialForge(QObject):
             core = HandlerCore(
                 profile, log=self._log, allow_raw_text=self._allow_raw_text
             )
+            core._startup_cancel = self._connect_cancel
             core._registry = candidate
             core._dispatcher._registry = candidate
             for obj in (core._dispatcher, core._traffic, core):
@@ -444,12 +469,11 @@ class SerialForge(QObject):
             self._receive_framing = receive_framing
             self._receive_splitters.clear()
 
-
-
-
-
     def scan_async(
-        self, *, mode: ScanMode = ScanMode.ALL, port: str = "",
+        self,
+        *,
+        mode: ScanMode = ScanMode.ALL,
+        port: str = "",
         model: str | None = None,
     ) -> ScanCall:
         """Start a scan in a worker thread and return its call handle.
@@ -481,7 +505,9 @@ class SerialForge(QObject):
                 devices: list[DeviceInfo] = []
                 try:
                     devices = self._scan_request(
-                        mode, port, model,
+                        mode,
+                        port,
+                        model,
                         cancel_event=call._cancel_event,
                     )
                 except BaseException as exc:  # pylint: disable=broad-exception-caught
@@ -521,15 +547,14 @@ class SerialForge(QObject):
             raise
         return call
 
-
-
-
-
     def scan_sync(
-        self, *, mode: ScanMode = ScanMode.ALL, port: str = "",
+        self,
+        *,
+        mode: ScanMode = ScanMode.ALL,
+        port: str = "",
         model: str | None = None,
     ) -> list[DeviceInfo]:
-        """Disconnect, apply optional configuration, then scan for devices.
+        """Disconnect, seal selected models, then scan for devices.
 
         Returns discovered devices and never connects them automatically.
         Ports and rates that cannot be opened, written or responded are
@@ -593,12 +618,18 @@ class SerialForge(QObject):
                 self._scanning = False
 
     def _discover_models(
-        self, models: tuple[DeviceModel, ...], mode: ScanMode, port: str,
+        self,
+        models: tuple[DeviceModel, ...],
+        mode: ScanMode,
+        port: str,
         cancel_event: threading.Event | None,
     ) -> list[DeviceInfo]:
         """Share bounded discovery between explicit scans and connections."""
         with self._lock:
-            finder = DeviceFinder(models={item.name: item.profile for item in models}, runtime=self._runtime)
+            finder = DeviceFinder(
+                models={item.name: item.profile for item in models},
+                runtime=self._runtime,
+            )
             finder._preserve_cancel = True
             finder._raw_received = self._on_raw_receive
             finder._profile_started = self._on_probe_profile
@@ -628,7 +659,7 @@ class SerialForge(QObject):
 
         Enumeration reads backend descriptors without opening ports,
         probing baudrates or applying the configured VID/PID filter, so
-        it works before configure and never conflicts with an active
+        it works before add_device and never conflicts with an active
         scan or connection. Port names change between sessions and
         replugs; never hard-code them. Pick a DeviceInfo from this list
         (or from scan_sync/scan_async, which also probes baudrates) and
@@ -637,14 +668,16 @@ class SerialForge(QObject):
         Returns:
             One DeviceInfo per available port, excluding ports owned by
             an active connection. DeviceInfo from this list carries no
-            baudrate; connecting opens it with the profile's first
-            configured baudrate.
+            baudrate or model; connecting first probes that port to identify
+            a registered model and its working baudrate.
         """
         return enumerate_ports()
 
     def connect_sync(
-        self, target: DeviceInfo | list[DeviceInfo] | None = None,
-        *, model: str | None = None,
+        self,
+        target: DeviceInfo | list[DeviceInfo] | None = None,
+        *,
+        model: str | None = None,
     ) -> None:
         """Close the previous session, then block until the target is ready.
 
@@ -653,18 +686,21 @@ class SerialForge(QObject):
         Use connect_async for a main-thread callback instead of blocking.
 
         Args:
-            target: DeviceInfo opens directly with its baudrate, or the
-                profile's first rate when unprobed. A non-empty list
-                keeps its first entry; None or an empty list discovers
-                devices automatically using the saved configuration.
+            target: A tagged DeviceInfo opens using its model and baudrate;
+                untagged devices are probed first. A nonempty list keeps its
+                first entry; None or an empty list discovers automatically.
+            model: Restrict automatic discovery to one registered model;
+                cannot be combined with an explicit target.
         """
         if target is not None and model is not None:
             raise ConfigError("model and target are mutually exclusive")
         self._connect_request(normalize_connect_target(target), model=model)
 
     def connect_async(
-        self, target: DeviceInfo | list[DeviceInfo] | None = None,
-        *, model: str | None = None,
+        self,
+        target: DeviceInfo | list[DeviceInfo] | None = None,
+        *,
+        model: str | None = None,
     ) -> ConnectCall:
         """Start a connection in a worker thread and return its call handle.
 
@@ -703,7 +739,8 @@ class SerialForge(QObject):
                 device: DeviceInfo | None = None
                 try:
                     device = self._connect_request(
-                        resolved, model=model,
+                        resolved,
+                        model=model,
                         cancel_event=call._cancel_event,
                     )
                 except BaseException as exc:  # pylint: disable=broad-exception-caught
@@ -751,6 +788,8 @@ class SerialForge(QObject):
         cancel_event: threading.Event | None = None,
     ) -> DeviceInfo:
         """Run one blocking connection after reserving the facade lifecycle."""
+        # Direct, discovered and cancelled targets share this lifecycle guard.
+        # pylint: disable=too-many-branches
         async_worker = threading.current_thread() is self._async_connect_thread
         with self._lock:
             models = self._select_models(model)
@@ -763,11 +802,17 @@ class SerialForge(QObject):
                 or (self._async_connect_active and not async_worker)
             ):
                 raise ConfigError("scan or connection is already active")
-            if target is not None and target.model_name is not None and target.model_name not in self._models:
+            if (
+                target is not None
+                and target.model_name is not None
+                and target.model_name not in self._models
+            ):
                 raise ConfigError("target model is not registered")
             self._connecting = True
             self._connect_owner = threading.current_thread()
-            self._connect_cancel = cancel_event if cancel_event is not None else threading.Event()
+            self._connect_cancel = (
+                cancel_event if cancel_event is not None else threading.Event()
+            )
         try:
             self.disconnect()
             if self._connect_cancel.is_set():
@@ -781,8 +826,12 @@ class SerialForge(QObject):
                         candidate._seal()
                     selected = None
             if selected is None:
-                found = self._discover_models(models, ScanMode.FIRST_MATCH,
-                    target.port if target is not None else "", self._connect_cancel)
+                found = self._discover_models(
+                    models,
+                    ScanMode.FIRST_MATCH,
+                    target.port if target is not None else "",
+                    self._connect_cancel,
+                )
                 if not found:
                     raise SerialForgeError("no matching device found")
                 target = found[0]
@@ -820,7 +869,11 @@ class SerialForge(QObject):
         """
         current = threading.current_thread()
         with self._lock:
-            if self._connecting and self._connect_owner is not None and current is not self._connect_owner:
+            if (
+                self._connecting
+                and self._connect_owner is not None
+                and current is not self._connect_owner
+            ):
                 self._connect_cancel.set()
             scan_call = self._async_scan
             connect_call = self._async_connect

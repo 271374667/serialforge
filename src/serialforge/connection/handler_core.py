@@ -126,6 +126,7 @@ class HandlerCore(QObject):
         self._state: ConnectionState = ConnectionState.DISCONNECTED
         self._state_lock: threading.RLock = threading.RLock()
         self._worker: ConnectionWorker | None = None
+        self._startup_cancel: threading.Event | None = None
         self._traffic: TrafficLogger = TrafficLogger(
             self._log, profile.runtime, encoding=profile.encoding
         )
@@ -207,6 +208,11 @@ class HandlerCore(QObject):
                     f"cannot connect while {self._state.value}"
                 )
             worker = self._worker
+            if (
+                self._startup_cancel is not None
+                and self._startup_cancel.is_set()
+            ):
+                raise SerialForgeError("connection attempt was cancelled")
             if worker is not None and worker.isRunning():
                 raise SerialForgeError(
                     "previous connection worker is still running"
@@ -219,6 +225,11 @@ class HandlerCore(QObject):
                 else ConnectionState.PROBING
             )
             worker.start()
+            if (
+                self._startup_cancel is not None
+                and self._startup_cancel.is_set()
+            ):
+                worker.request_stop()
         worker.wait_for_connection()
 
     # ty: ignore[invalid-method-override, missing-override-decorator] --
@@ -232,6 +243,8 @@ class HandlerCore(QObject):
         Raises:
             SerialForgeError: The worker cannot stop within five seconds.
         """
+        if self._startup_cancel is not None:
+            self._startup_cancel.set()
         worker = self._worker
         if worker is not None:
             worker.request_stop()

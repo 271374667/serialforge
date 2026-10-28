@@ -55,9 +55,10 @@ def test_u987_readonly_integration() -> None:
             terminator=b"\n",
         ),
     )
-    forge = SerialForge(profile)
-    forge.add(system_info)
-    forge.add(serial_number)
+    forge = SerialForge()
+    model = forge.add_device("hardware", profile=profile)
+    model.add(system_info)
+    model.add(serial_number)
     raw_received: list[Message[Any]] = []
     raw_sent: list[bytes] = []
     forge.received.connect(raw_received.append)
@@ -65,7 +66,9 @@ def test_u987_readonly_integration() -> None:
     try:
         found = forge.scan_sync(port=port)
         assert len(found) == 1 and found[0].port == port
-        forge.connect_sync(DeviceInfo(port=port, baudrate=baudrate))
+        forge.connect_sync(
+            DeviceInfo(port=port, baudrate=baudrate, model_name="hardware")
+        )
         app.processEvents()
         raw_received.clear()
         raw_sent.clear()
@@ -100,14 +103,17 @@ def test_u987_readonly_integration() -> None:
         # SYS is a one-line query. Deliberately ask for two frames to verify
         # the strict timeout path against a real port without changing device
         # state; this is not a claim about a native U987 multi-line command.
-        forge.remove(system_info)
-        strict = forge.add(
+        strict_model = forge.add_device("strict", profile=profile)
+        strict = strict_model.add(
             ">SYS_INFO_GET=?",
             system_info.pattern,
             mode=ResponseMode.MULTI,
             count=2,
             completion=MultiCompletion.STRICT,
             idle_timeout_s=0.1,
+        )
+        forge.connect_sync(
+            DeviceInfo(port=port, baudrate=baudrate, model_name="strict")
         )
         with pytest.raises(CommandTimeoutError) as error:
             forge.send_sync(strict)
@@ -117,13 +123,16 @@ def test_u987_readonly_integration() -> None:
         )
         assert not partial.complete
         assert partial.completion_reason is CompletionReason.IDLE_TIMEOUT
-        forge.remove(strict)
-        idle = forge.add(
+        idle_model = forge.add_device("idle", profile=profile)
+        idle = idle_model.add(
             ">SYS_INFO_GET=?",
             system_info.pattern,
             mode=ResponseMode.MULTI,
             completion=MultiCompletion.IDLE,
             idle_timeout_s=0.1,
+        )
+        forge.connect_sync(
+            DeviceInfo(port=port, baudrate=baudrate, model_name="idle")
         )
         complete = forge.send_sync(idle)
         assert complete.data == info.data and complete.complete
@@ -132,10 +141,12 @@ def test_u987_readonly_integration() -> None:
         forge.disconnect()
     assert forge.state is ConnectionState.DISCONNECTED
     # A second owner can immediately reopen the port after cleanup.
-    second = SerialForge(profile)
-    second.add(system_info)
+    second = SerialForge()
+    second.add_device("hardware", profile=profile, commands=[system_info])
     try:
-        second.connect_sync(DeviceInfo(port=port, baudrate=baudrate))
+        second.connect_sync(
+            DeviceInfo(port=port, baudrate=baudrate, model_name="hardware")
+        )
         assert second.send_sync(system_info).complete
     finally:
         second.disconnect()

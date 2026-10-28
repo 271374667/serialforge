@@ -92,14 +92,17 @@ class InteractiveConsole:
         """准备 Qt 应用、虚拟设备、门面与信号槽。"""
         self._application = QCoreApplication.instance() or QCoreApplication([])
         self._device = VirtualDevice()
-        self._forge = SerialForge(self._build_profile())
+        self._forge = SerialForge()
+        self._model = self._forge.add_device(
+            "virtual", profile=self._build_profile()
+        )
         # 还没结束的调用：终态统一从这些句柄取，失败读 result() 的异常。
         self._calls: list[CommandCall[Any]] = []
         # 正在跑的采集：需要留着句柄才能在停流时取消它。
         self._monitor_ticket: CommandCall[Any] | None = None
         self._is_reporting: bool = False
         for declaration in self._device.declarations():
-            self._forge.add(declaration)
+            self._model.add(declaration)
         # received 只发非空原始字节：流式帧、上报和未识别回包都在这里观察。
         self._forge.received.connect(self._on_raw)
 

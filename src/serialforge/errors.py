@@ -57,6 +57,8 @@ class ConfigError(SerialForgeError):
     """Raised for invalid device or transport configuration."""
 
 
+# Terminal metadata mirrors Message while preserving the original result.
+# pylint: disable=too-many-instance-attributes
 class CommandExecutionError(CommandError):
     """Retain metadata and the exact terminal Message as result on failure.
 

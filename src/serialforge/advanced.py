@@ -265,6 +265,8 @@ class RuntimeConfig:
 
     def __post_init__(self) -> None:
         """Validate runtime limits and timeout ranges."""
+        # Independent queue, connection and discovery budgets are one schema.
+        # pylint: disable=too-many-branches
         if self.min_command_interval_s < 0:
             raise ConfigError("min_command_interval_s cannot be negative")
         if self.queue_limit <= 0 or self.event_queue_high_water <= 0:
@@ -290,9 +292,15 @@ class RuntimeConfig:
             raise ConfigError(
                 "hotplug_poll_s and probe_pool_size must be positive"
             )
-        for name, seconds in (("probe_total_timeout_s", self.probe_total_timeout_s),
-                              ("probe_model_timeout_s", self.probe_model_timeout_s)):
-            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+        for name, seconds in (
+            ("probe_total_timeout_s", self.probe_total_timeout_s),
+            ("probe_model_timeout_s", self.probe_model_timeout_s),
+        ):
+            if (
+                type(seconds) not in (int, float)
+                or not math.isfinite(seconds)
+                or seconds <= 0
+            ):
                 raise ConfigError(f"{name} must be finite positive seconds")
         if (
             type(self.probe_open_timeout_s) not in (int, float)

@@ -17,10 +17,11 @@ from serialforge import SerialForge
 
 # 创建门面并声明命令
 forge = SerialForge(application="core")
-PING = forge.add(request="PING", pattern=r"PONG")
+model = forge.add_device("controller", baudrates=[115200], probe="PING", probe_pattern="PONG")
+PING = model.add(request="PING", pattern=r"PONG")
 
 # 扫描并连接
-devices = forge.scan_sync(baudrates=[115200], probe=PING)
+devices = forge.scan_sync()
 if devices:
     forge.connect_sync(devices[0])
     response = forge.send_sync(PING)

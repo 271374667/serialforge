@@ -35,7 +35,7 @@ SerialForge 将断句的规矩统一收在 `FramingConfig` 里：
 from serialforge.advanced import FramingConfig, FramingMode
 
 # 配置为静默定界：如果线路上持续 80 毫秒没有新字节到来，说明这一包发完了
-forge.configure(
+model = forge.add_device("controller",
     baudrates=[9600],
     probe=PING,
     framing=FramingConfig(
@@ -57,7 +57,7 @@ forge.configure(
 直接在配置中修改编码：
 
 ```python
-forge.configure(
+model = forge.add_device("controller",
     baudrates=[115200],
     probe=PING,
     encoding="gbk",  # 适配国内老旧设备的 GBK/GB2312 编码
@@ -75,7 +75,7 @@ forge.configure(
 只要在配置中声明 `echo=True`：
 
 ```python
-forge.configure(
+model = forge.add_device("controller",
     baudrates=[115200],
     probe=PING,
     echo=True,  # 自动吃掉物理回显，只留真正的响应报文

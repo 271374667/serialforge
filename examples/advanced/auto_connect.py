@@ -39,7 +39,7 @@ from serialforge import (
     SerialForge,
     SerialForgeError,
 )
-from serialforge.advanced import RuntimeConfig, SerialConfig
+from serialforge.advanced import SerialConfig
 
 
 class AutoConnectDemo:
@@ -51,11 +51,25 @@ class AutoConnectDemo:
         self._device = VirtualDevice()
         # 一台 VID/PID 不匹配、也从不回应的干扰设备：用来看过滤和探测的效果。
         self._decoy = VirtualDevice.other_adapter()
-        # 不需要先拼 DeviceProfile：scan_async 的字段形式就是完整配置。
+        # 不需要先拼 DeviceProfile：每个型号集中保存配置和命令。
         self._forge = SerialForge()
+        self._model = self._forge.add_device(
+            "virtual",
+            baudrates=[self._device.baud_rate],
+            probe=VERSION,
+            vid_pid=self._device.vid_pid,
+            serial=SerialConfig(settle_time_s=0),
+        )
+        self._unfiltered = self._forge.add_device(
+            "unfiltered",
+            baudrates=[9600, 19200, self._device.baud_rate],
+            probe=VERSION,
+            serial=SerialConfig(settle_time_s=0),
+            commands=[VERSION, HELLO],
+        )
         # ① 声明集中一处：探针与握手命令都只声明一次，之后只引用对象。
-        self.VERSION = self._forge.add(VERSION)
-        self.HELLO = self._forge.add(HELLO)
+        self.VERSION = self._model.add(VERSION)
+        self.HELLO = self._model.add(HELLO)
 
     def run(self) -> int:
         """依次演示扫描参数、扫描模式与三种连接入口。"""
@@ -85,8 +99,7 @@ class AutoConnectDemo:
             # 入口 2：先 list_devices() 列出全部可用串口（不开口、不探测、
             # 不按 VID/PID 过滤），再把选中的 DeviceInfo 传给连接接口。
             # 端口名会随插拔变化，库不再接受直接传端口名字符串。未探测的
-            # DeviceInfo 没有波特率，会按当前配置的首档波特率直接打开，
-            # 所以这里只配置已知的那一档；不确定波特率就先 scan。
+            # DeviceInfo 没有型号和波特率，连接时会在该端口配对探测。
             listed = self._forge.list_devices()
             print(f"  可用串口: {[item.port for item in listed]}")
             pick = next(
@@ -95,15 +108,10 @@ class AutoConnectDemo:
             if pick is None:
                 print("  目标端口不在可用列表中，跳过该入口")
             else:
-                self._forge.configure(
-                    baudrates=[self._device.baud_rate],
-                    probe=self.VERSION,
-                    serial=SerialConfig(settle_time_s=0),
-                )
                 self._connect_and_hello(
                     pick,
                     f"list_devices() 选出的 DeviceInfo({pick.port})，"
-                    "按已知波特率直接打开",
+                    "在指定端口识别型号和波特率",
                 )
             # 入口 3：什么都不给——库自己筛选、探测、连接。
             self._connect_and_hello(
@@ -122,17 +130,7 @@ class AutoConnectDemo:
         """跑一次异步扫描并打印结果；脚本里用句柄等结果。"""
         print(f"\n=== 异步扫描：{title} ===")
         call = self._forge.scan_async(
-            # 按顺序尝试；命中的波特率会缓存，下次扫描优先复用。前面几档必然
-            # 失败、各要等一个探测窗口，所以别把列表铺太长。
-            baudrates=[9600, 19200, self._device.baud_rate],
-            # 探测命令必须是 SINGLE（默认）且 pattern 不能匹配自己的请求文本。
-            probe=self.VERSION,
-            # 空元组 = 不过滤 USB 身份；给出时只保留名单内的端口。
-            vid_pid=vid_pid or (),
-            mode=mode,
-            serial=SerialConfig(settle_time_s=0),
-            # 整轮扫描的总超时：候选波特率越多，这里就要给得越大。
-            runtime=RuntimeConfig(probe_total_timeout_s=10.0),
+            mode=mode, model="virtual" if vid_pid else "unfiltered"
         )
         # GUI 里写 call.add_done_callback(on_devices)；
         # 脚本这里等句柄结束再看结果。

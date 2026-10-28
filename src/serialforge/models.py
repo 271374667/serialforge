@@ -200,7 +200,8 @@ class CommandSpec:
     )
     parser: Callable[[str], Any] | None = field(default=None, kw_only=True)
 
-    # pylint: disable=too-many-branches
+    # Legacy and explicit completion modes share one validation boundary.
+    # pylint: disable=too-many-branches,too-many-statements
     def __post_init__(self) -> None:
         """Validate and infer the response mode."""
         if not isinstance(self.request, str) or not _normalise_text(

@@ -26,19 +26,19 @@ def main() -> int:
     with device.attached():
         forge = SerialForge()
         try:
-            found = forge.scan_sync(
-                baudrates=[device.baud_rate],
-                probe=VERSION,
-                vid_pid=device.vid_pid,
-                serial=SerialConfig(settle_time_s=0),
-            )
-            forge.connect_sync(found)
             for completion, count in (
                 (MultiCompletion.STRICT, 3),
                 (MultiCompletion.STRICT, 4),
                 (MultiCompletion.IDLE, -1),
             ):
-                query = forge.add(
+                model = forge.add_device(
+                    f"{completion.value}-{count}",
+                    baudrates=[device.baud_rate],
+                    probe=VERSION,
+                    vid_pid=device.vid_pid,
+                    serial=SerialConfig(settle_time_s=0),
+                )
+                query = model.add(
                     Spec(
                         "ReadAll",
                         r"VALUE (?P<value>\d+)",
@@ -49,6 +49,7 @@ def main() -> int:
                         idle_timeout_s=0.05,
                     )
                 )
+                forge.connect_sync(model=model.name)
                 try:
                     result = forge.send_sync(query)
                 except CommandTimeoutError as error:
@@ -58,7 +59,6 @@ def main() -> int:
                     f"reason={result.completion_reason}, "
                     f"complete={result.complete}, data={result.data}"
                 )
-                forge.remove(query)
         finally:
             forge.disconnect()
     return 0

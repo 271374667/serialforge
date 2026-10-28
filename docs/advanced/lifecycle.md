@@ -79,7 +79,7 @@ forge.connection_state_changed.connect(on_state_changed)
 
 ```python
 # 每隔 2 秒发一次心跳
-forge.configure(
+model = forge.add_device("controller",
     baudrates=[115200],
     probe=PING,
     heartbeat_s=2.0,
@@ -95,7 +95,7 @@ forge.configure(
 
 ```python
 # 设置开机/重连后必走的初始化仪式
-forge.set_init_sequence([INIT_CFG, CALIBRATE])
+model.set_init_sequence([INIT_CFG, CALIBRATE])
 ```
 
 你再也不需要在每次重连的回调里手忙脚乱地重复写初始化代码了。

@@ -86,7 +86,8 @@
       "overloads": {
         "add_device": [
           "(self, model: 'DeviceModel', /) -> 'DeviceModel'",
-          "(self, name: 'str', /, **fields: 'Any') -> 'DeviceModel'"
+          "(self, name: 'str', /, **fields: 'Any') -> 'DeviceModel'",
+          "(self, /, *, name: 'str', **fields: 'Any') -> 'DeviceModel'"
         ],
         "send_async": [
           "(self, target: 'Spec[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]'",
@@ -99,7 +100,7 @@
       },
       "methods": {
         "__init__": "(self, *, runtime: 'RuntimeConfig | None' = None, log: 'LogConfig | None' = None, allow_raw_text: 'bool' = True, application: \"Literal['existing', 'core']\" = 'existing') -> 'None'",
-        "add_device": "(self, model: 'DeviceModel | str', /, **fields: 'Any') -> 'DeviceModel'",
+        "add_device": "(self, model: 'DeviceModel | str | None' = None, /, *, name: 'str | None' = None, **fields: 'Any') -> 'DeviceModel'",
         "remove_device": "(self, name: 'str') -> 'None'",
         "devices": "(self) -> 'tuple[DeviceModel, ...]'",
         "scan_async": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'ScanCall'",
@@ -128,6 +129,11 @@
     },
     "serialforge.DeviceModel": {
       "overloads": {
+        "__init__": [
+          "(self, name: 'str', *, profile: 'DeviceProfile', commands: 'Sequence[CommandSpec | EventSpec]' = (), init_sequence: 'Sequence[CommandSpec | str]' = ()) -> 'None'",
+          "(self, name: 'str', *, baudrates: 'Sequence[int]', probe: 'Spec[Any] | ProbeSpec', vid_pid: 'Sequence[tuple[int, int]]' = (), terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None, commands: 'Sequence[CommandSpec | EventSpec]' = (), init_sequence: 'Sequence[CommandSpec | str]' = ()) -> 'None'",
+          "(self, name: 'str', *, baudrates: 'Sequence[int]', probe: 'str', probe_pattern: 'str', probe_timeout_s: 'float' = 1.0, vid_pid: 'Sequence[tuple[int, int]]' = (), terminator: 'str' = '\\r\\n', encoding: 'str' = 'utf-8', echo: 'bool' = False, heartbeat_s: 'float' = -1.0, serial: 'SerialConfig | None' = None, framing: 'FramingConfig | None' = None, runtime: 'RuntimeConfig | None' = None, commands: 'Sequence[CommandSpec | EventSpec]' = (), init_sequence: 'Sequence[CommandSpec | str]' = ()) -> 'None'"
+        ],
         "add": [
           "(self, spec: 'Spec[T]', /) -> 'Spec[T]'",
           "(self, spec: 'CommandSpec | EventSpec', /) -> 'CommandSpec | EventSpec'",
@@ -364,6 +370,7 @@
     "serialforge.SerialHandler": {
       "overloads": {},
       "methods": {
+        "disconnect": "(self) -> None",
         "register": "(self, *specs: serialforge.models.CommandSpec | serialforge.models.EventSpec) -> None",
         "unregister": "(self, spec: serialforge.models.CommandSpec | serialforge.models.EventSpec) -> None",
         "send": "(self, target: serialforge.models.CommandSpec | str, /, *, priority: serialforge.enums.CommandPriority = <CommandPriority.NORMAL: 0>, **params: object) -> serialforge.connection.command_call.CommandCall[typing.Any]",

@@ -53,9 +53,13 @@ class DeviceFinder(QObject):
     model_probe_progress = Signal(str, str, int)
     probe_finished = Signal(object)
 
-    def __init__(self, profile: DeviceProfile | None = None, *,
-                 models: Mapping[str, DeviceProfile] | None = None,
-                 runtime: RuntimeConfig | None = None) -> None:
+    def __init__(
+        self,
+        profile: DeviceProfile | None = None,
+        *,
+        models: Mapping[str, DeviceProfile] | None = None,
+        runtime: RuntimeConfig | None = None,
+    ) -> None:
         """Create a finder without enumerating or opening any port.
 
         Args:
@@ -68,11 +72,21 @@ class DeviceFinder(QObject):
         if application is None:
             raise SerialForgeError("DeviceFinder requires a QCoreApplication")
         super().__init__()
-        if (profile is None) == (models is None) or (models is not None and not models):
+        if (profile is None) == (models is None) or (
+            models is not None and not models
+        ):
             raise ConfigError("provide one profile or a nonempty model mapping")
-        self._profiles: dict[str, DeviceProfile] = dict(models) if models is not None else {}
-        self._profile: DeviceProfile = profile if profile is not None else next(iter(self._profiles.values()))
-        self._runtime: RuntimeConfig = runtime or self._profile.runtime
+        self._profiles: dict[str, DeviceProfile] = (
+            dict(models) if models is not None else {}
+        )
+        self._profile: DeviceProfile = (
+            profile
+            if profile is not None
+            else next(iter(self._profiles.values()))
+        )
+        normalized_runtime = runtime or self._profile.runtime
+        assert isinstance(normalized_runtime, RuntimeConfig)
+        self._runtime: RuntimeConfig = normalized_runtime
         self._profile_started: Callable[[DeviceProfile], None] | None = None
         self._backend: PortBackend = BackendSwitch.current()
         self._cache: BaudCache = (
@@ -155,26 +169,52 @@ class DeviceFinder(QObject):
             self.probe_finished.emit(result)
         return result
 
-    def _probe_port(self, legacy: BaudProber, device: DeviceInfo,
-                    cancel: threading.Event, deadline: float) -> DeviceInfo | None:
-        """Prioritize exact USB matches, then try models in registration order."""
+    def _probe_port(
+        self,
+        legacy: BaudProber,
+        device: DeviceInfo,
+        cancel: threading.Event,
+        deadline: float,
+    ) -> DeviceInfo | None:
+        """Prioritize USB matches, then try models in registration order."""
         if not self._profiles:
-            return legacy.probe(device, cancel, deadline, self.probe_progress.emit)
-        ordered = dict(sorted(self._profiles.items(), key=lambda pair:
-            (device.vid, device.pid) not in (pair[1].vid_pid or ())))
-        prober = BaudProber(next(iter(ordered.values())), self._backend, self._cache,
-                            raw_received=self._raw_received, raw_sent=self._raw_sent)
-        return prober.probe(device, cancel, deadline, self.probe_progress.emit,
-            profiles=ordered, model_timeout_s=self._runtime.probe_model_timeout_s,
+            return legacy.probe(
+                device, cancel, deadline, self.probe_progress.emit
+            )
+        ordered = dict(
+            sorted(
+                self._profiles.items(),
+                key=lambda pair: (
+                    (device.vid, device.pid) not in (pair[1].vid_pid or ())
+                ),
+            )
+        )
+        prober = BaudProber(
+            next(iter(ordered.values())),
+            self._backend,
+            self._cache,
+            raw_received=self._raw_received,
+            raw_sent=self._raw_sent,
+        )
+        return prober.probe(
+            device,
+            cancel,
+            deadline,
+            self.probe_progress.emit,
+            profiles=ordered,
+            model_timeout_s=self._runtime.probe_model_timeout_s,
             model_progress=self.model_probe_progress.emit,
-            profile_started=self._profile_started)
+            profile_started=self._profile_started,
+        )
 
     def _scan(self, mode: ScanMode, port: str | None) -> list[DeviceInfo]:
         """Probe separate ports concurrently and stop on the first match."""
         runtime = self._runtime
         assert isinstance(runtime, RuntimeConfig)
         deadline = time.monotonic() + runtime.probe_total_timeout_s
-        candidates = PortScanner(tuple(self._profiles.values()) or (self._profile,), self._backend).scan(port)
+        candidates = PortScanner(
+            tuple(self._profiles.values()) or (self._profile,), self._backend
+        ).scan(port)
         prober = BaudProber(
             self._profile,
             self._backend,

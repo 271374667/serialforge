@@ -65,14 +65,17 @@ def test_real_port_tx_rx_loopback() -> None:
             terminator=b"\r\n",
         ),
     )
-    handler = SerialForge(profile)
-    handler.add(LOOPBACK)
+    handler = SerialForge()
+    model = handler.add_device("hardware", profile=profile)
+    model.add(LOOPBACK)
     states: list[ConnectionState] = []
     results: list[Message[Any]] = []
     received: list[Message[Any]] = []
     handler.connection_state_changed.connect(states.append)
     handler.received.connect(received.append)
-    handler.connect_async(DeviceInfo(port=port, baudrate=baudrate))
+    handler.connect_async(
+        DeviceInfo(port=port, baudrate=baudrate, model_name="hardware")
+    )
     try:
         _wait_for(
             application,

@@ -63,15 +63,22 @@ class QuickStartDemo:
         self._application = QCoreApplication.instance() or QCoreApplication([])
         # 虚拟设备的指令集见 examples/virtual_device.py 顶部的表格。
         self._device = VirtualDevice()
-        # 扫描时再给波特率、探针和 VID/PID，不必提前拼 DeviceProfile。
+        # 先注册型号，再装配命令；第一次扫描时密封。
         self._forge = SerialForge()
+        self._model = self._forge.add_device(
+            "virtual",
+            baudrates=[self._device.baud_rate],
+            probe=VERSION,
+            vid_pid=self._device.vid_pid,
+            serial=SerialConfig(settle_time_s=0),
+        )
         self._connected = False
         self._connect_error: bool = False
         # received 只发非空原始字节；命令结果从调用句柄/回调取，别在这里等。
         self._received: list[Message[Any]] = []
         # 命令必须先注册再发送，而且要用同一份声明对象（库不复制声明）。
         for declaration in self._device.declarations():
-            self._forge.add(declaration)
+            self._model.add(declaration)
         self._forge.received.connect(self._received.append)
 
     def _connect(self) -> None:
@@ -94,15 +101,7 @@ class QuickStartDemo:
                 on_connect_done
             )
 
-        self._forge.scan_async(
-            baudrates=[self._device.baud_rate],
-            # 探测命令必须是 SINGLE 命令，而且 pattern 不能匹配自己的请求文本。
-            probe=VERSION,
-            # 只探测这个 USB 身份的端口；省略则扫描全部串口。
-            vid_pid=self._device.vid_pid,
-            # 真机请保留默认的 0.3 秒开串口稳定等待；示例把它设为 0 只为省时间。
-            serial=SerialConfig(settle_time_s=0),
-        ).add_done_callback(on_scan_done)
+        self._forge.scan_async().add_done_callback(on_scan_done)
         # 脚本里手动泵事件等连接完成；真实应用由 app.exec() 驱动。
         self._wait_until(
             lambda: self._connected or self._connect_error,
