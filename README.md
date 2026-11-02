@@ -1,6 +1,6 @@
 # SerialForge
 
-> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
+> 基线 commit: `fd434c7`（2026-11-02）
 
 面向 Windows 10/11 x64、Python 3.11+ 的 QtCore 串口通讯库，支持 PySide6、PyQt6 和 PyQt5。
 声明设备型号和命令后，库负责发现、收发、帧定界、排队、超时及重连。

@@ -1,6 +1,6 @@
 # 发送、回调与取消
 
-> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
+> 基线 commit: `fd434c7`（2026-11-02）
 
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 

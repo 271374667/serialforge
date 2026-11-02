@@ -1,6 +1,6 @@
 # API 参考
 
-> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
+> 基线 commit: `fd434c7`（2026-11-02）
 
 ## 命名空间
 

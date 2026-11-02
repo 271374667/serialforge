@@ -1,6 +1,6 @@
 # SerialForge
 
-> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
+> 基线 commit: `fd434c7`（2026-11-02）
 
 SerialForge 为 Qt 应用管理串口发现、命令发送和接收解析。每种设备用 DeviceModel 集中保存配置和声明，一个管理器每次连接一个设备。
 
