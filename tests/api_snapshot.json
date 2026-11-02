@@ -85,7 +85,7 @@
     "serialforge.SerialForge": {
       "overloads": {
         "add_device": [
-          "(self, model: 'DeviceModel', /) -> 'DeviceModel'",
+          "(self, model: '_ModelT', /) -> '_ModelT'",
           "(self, name: 'str', /, **fields: 'Any') -> 'DeviceModel'",
           "(self, /, *, name: 'str', **fields: 'Any') -> 'DeviceModel'"
         ],

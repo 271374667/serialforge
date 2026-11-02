@@ -74,6 +74,7 @@ from serialforge.spec import Spec
 from serialforge.transport import FrameSplitter
 
 T = TypeVar("T")
+_ModelT = TypeVar("_ModelT", bound=DeviceModel)
 _CORE_APPLICATION: QCoreApplication | None = None
 _EMPTY: Mapping[str, object] = MappingProxyType({})
 
@@ -366,7 +367,7 @@ class SerialForge(QObject):
                 raise ConfigError("device changes require an idle facade")
 
     @overload
-    def add_device(self, model: DeviceModel, /) -> DeviceModel: ...
+    def add_device(self, model: _ModelT, /) -> _ModelT: ...
 
     @overload
     def add_device(self, name: str, /, **fields: Any) -> DeviceModel: ...
@@ -382,7 +383,11 @@ class SerialForge(QObject):
         name: str | None = None,
         **fields: Any,
     ) -> DeviceModel:
-        """Register a model, or construct it once from name and fields."""
+        """Register a model, or construct it once from name and fields.
+
+        A registered model is returned as the same object, so a DeviceModel
+        subclass keeps its concrete type without a caller-side cast.
+        """
         self._require_idle()
         if name is not None:
             if model is not None:

@@ -2,7 +2,7 @@
 
 from typing import assert_type
 
-from serialforge import Message, ResponseMode, SerialForge, Spec
+from serialforge import DeviceModel, Message, ResponseMode, SerialForge, Spec
 from serialforge.advanced import (
     CommandCall,
     CompletionReason,
@@ -11,11 +11,30 @@ from serialforge.advanced import (
 )
 
 
+class PumpModel(DeviceModel):
+    """Concrete model that must keep its subtype through add_device."""
+
+    read: Spec[str]
+
+    def __init__(self) -> None:
+        """Declare a model whose command lives on the subclass."""
+        super().__init__(
+            "pump-typed",
+            baudrates=[9600],
+            probe="ID?",
+            probe_pattern="PUMP",
+        )
+        self.read = self.add("Read", r"VALUE:.*")
+
+
 def check(forge: SerialForge) -> None:
     """Check inferred and explicit result types through both send paths."""
     model = forge.add_device(
         "pump", baudrates=[9600], probe="ID?", probe_pattern="PUMP"
     )
+    typed = forge.add_device(PumpModel())
+    assert_type(typed, PumpModel)
+    assert_type(typed.read, Spec[str])
     text = Spec("Read", "VALUE:.*")
     integer = Spec("ReadInt", r"(?P<value>\d+)", int)
     assert_type(text, Spec[str])
