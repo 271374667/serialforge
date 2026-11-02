@@ -1,11 +1,12 @@
 # Changelog
 
-## 未发布（功能基线 4573487，2026-11-02）
+## 未发布（Spec 直接信号，2026-11-02）
 
-- 新增 `SerialForge.bind(spec).received`，标准 Qt 信号按连接实例和原 Spec 身份隔离，交付完整 `Message`；具名绑定类型 `BoundSpec` 位于 `serialforge.advanced`。
-- 成功 SINGLE/MULTI 每次调用通知一次，上报/STREAM 逐帧通知；失败、NO_REPLY 和候选探测不通知，当前设备初始化和心跳成功回复纳入订阅。
-- 绑定信号允许有效会话内延迟交付，不改变单次成功闭包的截止时间；断开/重连清理未发射的旧通知和底层缓存，保留槽连接。
-- 更新 README、API、教程及可运行示例，区分原始字节日志和结构化业务订阅。
+- 改为 `spec.received.connect(slot)`，原生 Qt 信号直接交付完整 Message；删除 SerialForge.bind 和 advanced.BoundSpec。
+- 不同设备/业务分别创建声明；显式共享一个 Spec 时向其全部槽广播，原声明与结果身份保持。
+- 成功 SINGLE/MULTI 每次一次汇总，上报/STREAM 逐帧；保留失败/NO_REPLY/候选探测不通知及原回调期限规则。
+- 按来源连接保留会话资格，断开/重连清理旧未发射通知，不移除声明的槽连接；首次订阅才惰性创建 Qt 对象。
+- 同步 README、API、教程和可运行示例。
 
 ## 1.0.0 - 2026-10-19
 

@@ -24,7 +24,6 @@ from serialforge.advanced import (
     HandlerStats,
     RuntimeConfig,
 )
-from serialforge.connection.bound_spec import BoundSpec
 from serialforge.connection.command_call import CommandCall
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connect_call import ConnectCall
@@ -34,7 +33,7 @@ from serialforge.connection.handler_core import (
     normalize_connect_target,
 )
 from serialforge.connection.scan_call import ScanCall
-from serialforge.connection.spec_bindings import SpecBindings
+from serialforge.connection.spec_notifications import SpecNotifications
 from serialforge.discovery import enumerate_ports
 from serialforge.discovery.device_finder import DeviceFinder
 from serialforge.enums import (
@@ -136,7 +135,9 @@ class SerialForge(QObject):
         self._log: LogConfig = log or LogConfig()
         self._allow_raw_text: bool = allow_raw_text
         self._lock: threading.RLock = threading.RLock()
-        self._spec_bindings: SpecBindings = SpecBindings(self, self._dispatch)
+        self._spec_notifications: SpecNotifications = SpecNotifications(
+            self._dispatch
+        )
         self._receive_framing: FramingConfig = FramingConfig()
         self._probe_framings: dict[int, FramingConfig] = {}
         self._receive_splitters: dict[int, FrameSplitter] = {}
@@ -216,7 +217,7 @@ class SerialForge(QObject):
                 complete=result.complete,
             )
         if call is None:
-            self._spec_bindings.publish(message)
+            self._spec_notifications.publish(message)
         self._publish(message)
 
     def _on_event(self, event: DeviceEvent) -> None:
@@ -241,7 +242,7 @@ class SerialForge(QObject):
             ),
             context=event.context,
         )
-        self._spec_bindings.publish(message)
+        self._spec_notifications.publish(message)
         self._publish(message)
 
     def _on_response(
@@ -318,7 +319,7 @@ class SerialForge(QObject):
 
     def _on_connection_state_changed(self, state: ConnectionState) -> None:
         """Clear partial lines when changing serial sessions and queue state."""
-        self._spec_bindings.connection_changed(state)
+        self._spec_notifications.connection_changed(state)
         with self._lock:
             if state is not ConnectionState.CONNECTED:
                 self._receive_splitters.clear()
@@ -416,35 +417,6 @@ class SerialForge(QObject):
         """Return registered models in registration order."""
         with self._lock:
             return tuple(self._models.values())
-
-    def bind(self, spec: Spec[T], /) -> BoundSpec[T]:
-        """Get a device-local Qt signal for a registered original declaration.
-
-        Args:
-            spec: Spec registered in at least one model of this SerialForge.
-
-        Returns:
-            The same BoundSpec on repeated calls. Its received signal carries
-            Message[T]: one successful SINGLE/MULTI result, or each push/stream
-            frame. NO_REPLY and failed calls do not emit. Delivery is queued
-            on the main thread and has no additional callback expiry.
-
-        Raises:
-            ConfigError: Called outside the Qt application main thread.
-            CommandError: The Spec is invalid or not registered on this owner.
-        """
-        if QThread.currentThread() != self.thread():
-            raise ConfigError("bind declarations on the Qt main thread")
-        if not isinstance(spec, Spec):
-            raise CommandError("bind requires a Spec declaration")
-        with self._lock:
-            if not any(
-                item is spec
-                for model in self._models.values()
-                for item in (*model.commands, *model.events)
-            ):
-                raise CommandError("Spec is not registered on this SerialForge")
-            return self._spec_bindings.bind(spec)
 
     @property
     def model_name(self) -> str | None:
@@ -890,7 +862,7 @@ class SerialForge(QObject):
 
     def _cancel_pending_connect(self) -> None:
         """Stop a pending connection attempt from another thread."""
-        self._spec_bindings.invalidate()
+        self._spec_notifications.invalidate()
         self._connect_cancel.set()
         self.cancel_scan()
         core = self._core
@@ -903,7 +875,7 @@ class SerialForge(QObject):
         """Cancel scans and commands and join serial workers; safely
         repeatable.
         """
-        self._spec_bindings.invalidate()
+        self._spec_notifications.invalidate()
         current = threading.current_thread()
         with self._lock:
             if (
@@ -1015,7 +987,7 @@ class SerialForge(QObject):
                 deadline=deadline,
                 dispatch=self._dispatch,
                 cancel=core._dispatcher.cancel_ticket,
-                _prepare_notification=self._spec_bindings.prepare,
+                _prepare_notification=self._spec_notifications.prepare,
             )
             with self._lock:
                 self._calls[request_id] = call

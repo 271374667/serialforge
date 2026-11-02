@@ -1,6 +1,6 @@
 # 发送、回调与取消
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
@@ -35,15 +35,15 @@ call.add_done_callback(lambda msg: self.label.setText(str(msg.data[0])))
 def on_temperature(message: Message[float]) -> None:
     self.label.setText(str(message.data[0]))
 
-forge.bind(GET_TEMP).received.connect(on_temperature)
+GET_TEMP.received.connect(on_temperature)
 call = forge.send_async(GET_TEMP)
 ```
 
-`GET_TEMP` 必须已注册在 forge 的某个型号中；绑定在 Qt 主线程进行。`send_sync` / `send_async` 成功都会触发，SINGLE/MULTI 每次命令一次汇总，NO_REPLY 不触发。命令的原始 Spec 与终态 Message 保持身份。
+可以先在 `GET_TEMP.received` 上订阅，再把声明加入型号。首次访问信号需在已创建应用的 Qt 主线程；实际发送仍需注册和连接。`send_sync` / `send_async` 成功均会触发，SINGLE/MULTI 每次一次汇总，NO_REPLY 不触发。
 
-| 行为 | `forge.bind(spec).received` | `call.add_done_callback(...)` |
+| 行为 | `spec.received` | `call.add_done_callback(...)` |
 | --- | --- | --- |
-| 范围 | 此实例、此声明的后续成功消息；也支持上报和流帧 | 本次成功调用 |
+| 范围 | 此声明的后续成功消息；也支持上报和流帧 | 本次成功调用 |
 | 主线程延迟到发送期限后 | 会话仍有效就交付已成功的消息 | 不再启动闭包，结果仍可读取 |
 | 后注册 | 不补发历史终态 | 成功结果在截止时间内可排队回放 |
 | 失败/超时/取消 | 不通知成功结果 | 不执行成功闭包 |
@@ -118,7 +118,7 @@ forge.send_async(STOP, priority=CommandPriority.URGENT)
 
 `send_async` 的 `timeout_s` 默认是 **3.0 秒**。这个时间究竟在等什么？
 
-调用期限从提交时开始，包含排队、发送、协议响应和单次成功闭包的启动资格。主线程阻塞超过期限时，已经成功的命令仍保留成功结果，闭包过期；绑定信号在会话有效时仍可稍后交付。
+调用期限从提交时开始，包含排队、发送、协议响应和单次成功闭包的启动资格。主线程阻塞超过期限时，已经成功的命令仍保留成功结果，闭包过期；声明信号在会话有效时仍可稍后交付。
 
 这里有一个关键区别：
 - **`Spec.timeout_s`（协议预算）**：声明命令时写的超时（默认 1 秒），表示从发出去到设备吐出第一帧的最大允许时间。

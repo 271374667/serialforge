@@ -25,6 +25,8 @@ from serialforge.models import (
     _template_fields,
     _validate_result_type,
 )
+from serialforge.qt_core import SignalInstance
+from serialforge.spec_signals import SpecSignals
 
 T = TypeVar("T")
 
@@ -233,6 +235,17 @@ class Spec(CommandSpec, Generic[T]):
         object.__setattr__(
             self, "role", SpecRole.EVENT if event else SpecRole.COMMAND
         )
+
+    @property
+    def received(self) -> SignalInstance:
+        """Return the native Qt signal carrying successful Message[T] values.
+
+        Connect slots directly on this declaration. First access requires the
+        Qt application main thread; declaration construction itself needs no
+        application. Distinct Spec objects own independent signals. Explicitly
+        sharing one Spec across connections broadcasts to all its slots.
+        """
+        return SpecSignals.for_spec(self).received
 
     @property
     # ty: ignore[missing-override-decorator] -- Python 3.11 runtime support.

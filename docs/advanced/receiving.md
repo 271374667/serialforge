@@ -1,14 +1,14 @@
 # 原始接收与日志
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
-原始报文用于观察线上字节，解析后的业务消息通过调用结果或按设备绑定的信号交付。
+原始报文用于观察线上字节，解析后的业务消息通过调用结果或 Spec 自身的信号交付。
 
 做上位机软件，界面右侧或底部往往会预留一个大文本框，像串口调试助手一样实时滚动显示“发了什么、收了什么”。
 
 很多初学者自己写信号时，容易把原始字节、解析后的对象、命令结束通知全部塞进同一个 Signal 里。结果就是日志窗口疯狂复读：下位机回了一句 `OK`，日志框里瞬间把原始数据、解析帧、状态变更打印了三四遍，刷屏刷得让人眼晕。
 
-`SerialForge` 门面仍保留三个信号；新增的结构化信号位于 `forge.bind(spec)` 返回的绑定对象上。
+`SerialForge` 门面仍保留三个信号；结构化业务通知直接使用每份声明的 `spec.received`。
 
 ---
 
@@ -40,7 +40,7 @@
 - 在默认的 `LINE` 行模式下：每当拼装好一行完整的原始文本（末尾保留换行符），就派发一次。
 - 在二进制或无换行模式下：只要串口单次 `read()` 读到了非空字节，就原样派发一次。
 
-解析后的数据类、字典和命令状态通过 `send_sync()`、调用句柄、成功闭包或 `forge.bind(spec).received` 交付。上报和流数据通常使用绑定信号：
+解析后的数据类、字典和命令状态通过 `send_sync()`、调用句柄、成功闭包或 `spec.received` 交付。上报和流数据通常使用声明信号：
 
 ```python
 # model 已注册到 forge，声明需在首次扫描/连接前添加。
@@ -49,10 +49,10 @@ alarm = model.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
 def on_alarm(message: Message[int]) -> None:
     print("报警码:", message.data[0], "原始帧:", message.raw_frame)
 
-forge.bind(alarm).received.connect(on_alarm)
+alarm.received.connect(on_alarm)
 ```
 
-`forge.received` 的 `raw_data` 保留原始接收定界；绑定信号的解析消息看 `data` 与 `raw_frames`，无需自己检查原始字节前缀。完整的触发和重连规则见[声明信号、流式与上报](stream-events.md)。
+`forge.received` 的 `raw_data` 保留原始接收定界；声明信号的解析消息看 `data` 与 `raw_frames`，无需自己检查原始字节前缀。完整的触发和重连规则见[声明信号、流式与上报](stream-events.md)。
 
 ---
 
@@ -71,7 +71,7 @@ def on_raw_received(msg: Message[Any]):
     text = msg.raw_data.decode("utf-8", "replace")
     self.log_text_edit.appendHtml(f"<span style='color: blue;'>&lt;&lt; {text}</span>")
 
-# 绑定信号
+# 声明信号
 forge.raw_sent.connect(on_raw_sent)
 forge.received.connect(on_raw_received)
 ```

@@ -1,6 +1,6 @@
 # 声明与响应模式
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
@@ -8,7 +8,7 @@
 
 在传统的串口代码里，我们经常看到这样的场景：几十个不同功能的地方散落着类似 `ser.write(b"READ\r\n")`，紧接着后面跟着几行 `ser.readline().decode().strip().split(",")`。一旦下位机固件改了一个字母，满屏的字符串切片瞬间翻车。
 
-SerialForge 提倡**集中声明**：把协议规则写在一处。每个声明对象都是冻结的，注册、解析和结果全链路保留身份。可通过 `message.spec is READ_VOLTAGE` 判断声明，也可以直接用 `forge.bind(READ_VOLTAGE).received` 连接业务函数，让库按实例和声明完成路由。
+SerialForge 提倡**集中声明**：把协议规则写在一处。每个声明对象都是冻结的，注册、解析和结果全链路保留身份。可通过 `message.spec is READ_VOLTAGE` 判断声明，也可以直接用 `READ_VOLTAGE.received` 连接业务函数，让库按原声明对象通知槽函数。
 
 ---
 
@@ -86,7 +86,7 @@ ALARM = model.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
 | `STRICT` | count / until 二选一 | 未达目标则 TIMEOUT，部分结果保留 |
 | `IDLE` | 不设 count / until | 至少一帧后空闲成功，complete=True |
 
-`forge.bind(spec).received` 只看命令是否成功，LEGACY 的部分 OK 也会通知。业务要求收齐时显式使用 STRICT，并用 `message.complete` / `completion_reason` 判断完整性；失败的部分数据从异常的 `result` 或 `call.terminal_result()` 获取。
+`spec.received` 只看命令是否成功，LEGACY 的部分 OK 也会通知。业务要求收齐时显式使用 STRICT，并用 `message.complete` / `completion_reason` 判断完整性；失败的部分数据从异常的 `result` 或 `call.terminal_result()` 获取。
 
 ### 2. 流式采集（STREAM）
 流式命令发出去后，设备会源源不断地往外吐数据。这种命令**只能通过异步 `send_async` 发送**，调用时给的超时时间就是你的最大采集时长。想要中途关掉水龙头，详见后续的 [流式与主动上报](stream-events.md) 章节。
@@ -175,9 +175,9 @@ CUSTOM_CMD = model.add(
 - 单条回复（`SINGLE`）：单元素列表 `[result]`
 - 多条回复（`MULTI`）：多元素列表 `[result1, result2, ...]`
 - 无回复（`NO_REPLY`）：空列表 `[]`
-- 主动上报与流帧：单元素列表 `[value]`，从 `forge.bind(spec).received` 读取
+- 主动上报与流帧：单元素列表 `[value]`，从 `spec.received` 读取
 
-`Spec` 保持不可变，信号由 `forge.bind(spec)` 返回的设备绑定对象持有；同一个声明可供多个连接实例共享，各实例的订阅相互隔离。绑定只接收成功数据，`NO_REPLY` 的写入成功仍从调用对象或成功闭包读取。
+`Spec` 保持不可变，内部惰性 Qt 对象提供 `spec.received`。不同设备/业务建议分别创建声明；主动共享同一个对象时广播给它的全部槽。只通知成功数据，NO_REPLY 写入成功仍从调用对象或成功闭包读取。
 
 这种一致性设计的最大好处是，你在处理返回数据时永远只需要关注 `msg.data`，不需要做繁琐的 `isinstance(data, list)` 分支判断。
 

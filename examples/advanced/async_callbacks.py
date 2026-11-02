@@ -14,7 +14,7 @@
 
 - 成功：闭包拿到 ``Message``，与调用句柄的 ``result()`` 是同一个对象。
 - 失败：默认 3 秒超时/失败不执行成功闭包，用 ``call.result()`` 重抛类型化异常。
-- 流式：``forge.bind(MONITOR).received`` 逐帧交付解析后的 ``Message``，
+- 流式：``MONITOR.received`` 逐帧交付解析后的 ``Message``，
   ``forge.received`` 继续保留原始日志；用设备 STOP 与本地 ``cancel()`` 收尾。
 - 上报：每个事件 Spec 分别绑定自己的槽函数，不需要检查原始字节前缀。
 
@@ -90,12 +90,10 @@ class AsyncCallbackDemo:
         self._telemetry: list[Message[Telemetry]] = []
         self._alarms: list[Message[Alarm]] = []
         self._forge.received.connect(self._raw.append)
-        self._forge.bind(self.VERSION).received.connect(self._versions.append)
-        self._forge.bind(self.MONITOR).received.connect(self._stream.append)
-        self._forge.bind(self.TELEMETRY).received.connect(
-            self._telemetry.append
-        )
-        self._forge.bind(self.ALARM).received.connect(self._alarms.append)
+        self.VERSION.received.connect(self._versions.append)
+        self.MONITOR.received.connect(self._stream.append)
+        self.TELEMETRY.received.connect(self._telemetry.append)
+        self.ALARM.received.connect(self._alarms.append)
         self._connected = False
         self._connect_error: bool = False
 
@@ -170,7 +168,7 @@ class AsyncCallbackDemo:
         self._wait_until(lambda: bool(self._versions))
         assert len(self._versions) == 1
         assert self._versions[0] is message is call.result()
-        print("  绑定信号 / 闭包 / result() 同一对象: True")
+        print("  声明信号 / 闭包 / result() 同一对象: True")
         if self._raw:
             print(f"  同期原始接收行: {self._raw[-1].raw_data!r}")
 
@@ -196,8 +194,8 @@ class AsyncCallbackDemo:
             print(f"  result() 重抛 {type(error).__name__}")
 
     def _demo_stream_cancel(self) -> None:
-        """3. 绑定信号逐帧交付解析值，cancel() 给出本地终态。"""
-        print("\n=== 3. STREAM 解析帧从绑定信号来，cancel() 收尾 ===")
+        """3. 声明信号逐帧交付解析值，cancel() 给出本地终态。"""
+        print("\n=== 3. STREAM 解析帧从声明信号来，cancel() 收尾 ===")
         self._stream.clear()
         # 流的存活期限来自这一次调用：默认 3 秒会把它掐断。
         ticket = self._forge.send_async(self.MONITOR, timeout_s=60.0)
@@ -208,7 +206,7 @@ class AsyncCallbackDemo:
         )
         self._wait_until(lambda: stop.done)
         stop.result()
-        # cancel() 不替代设备停止指令；绑定信号不发取消终态。
+        # cancel() 不替代设备停止指令；声明信号不发取消终态。
         ticket.cancel()
         self._wait_until(lambda: ticket.done)
         for message in self._stream:
@@ -218,7 +216,7 @@ class AsyncCallbackDemo:
 
     def _demo_device_events(self) -> None:
         """4. 温度与报警各自路由到声明绑定的独立槽函数。"""
-        print("\n=== 4. 设备主动上报从绑定信号来 ===")
+        print("\n=== 4. 设备主动上报从声明信号来 ===")
         start = self._forge.send_async(self.REPORT, params={"period_ms": 20})
         self._wait_until(lambda: start.done)
         start.result()

@@ -1,11 +1,11 @@
 # API 参考
 
-> 基线 commit: `4573487` | 多型号注册与设备绑定信号
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 ## 命名空间
 
 最终顶层目标为 12 个名字：SerialForge、DeviceModel、Spec、Message、MessageCategory、DeviceInfo、CommandStatus、ConnectionState、ResponseMode、Correlation、ScanMode、SerialForgeError。
-原过渡期 19 个名字继续保留，加上 DeviceModel 当前为 20。配置、调用句柄和 `BoundSpec` 从 `serialforge.advanced` 导入，异常子类在 `serialforge.errors`。
+原过渡期 19 个名字继续保留，加上 DeviceModel 当前为 20。配置和调用句柄从 `serialforge.advanced` 导入，异常子类在 `serialforge.errors`。
 
 ## SerialForge
 
@@ -18,7 +18,6 @@ def add_device(self, name: 'str', /, **fields: 'Any') -> 'DeviceModel': ...
 def add_device(self, /, *, name: 'str', **fields: 'Any') -> 'DeviceModel': ...
 def remove_device(self, name: 'str') -> 'None': ...
 def devices(self) -> 'tuple[DeviceModel, ...]': ...
-def bind(self, spec: 'Spec[T]', /) -> 'BoundSpec[T]': ...
 @property
 def model_name(self) -> 'str | None': ...
 def scan_async(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'ScanCall': ...
@@ -78,40 +77,33 @@ def __init__(self, request: 'str', *, mode: 'Literal[ResponseMode.NO_REPLY]', na
 def __init__(self: 'Spec[str]', *, pattern: 'str', name: 'str' = '', parser: "Callable[[str], str] | Literal['']" = '') -> 'None': ...
 def __init__(self, *, pattern: 'str', result_type: 'type[T]', name: 'str' = '', parser: "Callable[[str], T] | Literal['']" = '') -> 'None': ...
 @property
+def received(self) -> 'SignalInstance': ...
+@property
 def placeholders(self) -> 'tuple[str, ...]': ...
 ```
 
-## BoundSpec 与按设备订阅
-
-`BoundSpec[T]` 是 `SerialForge.bind(spec)` 返回的 QObject；日常使用无需手动构造，也无需导入具名类型。
+## Spec.received：直接订阅声明
 
 ```python
-from serialforge.advanced import BoundSpec
-
-# bound = forge.bind(spec)
-# bound.spec is spec
-# bound.received.connect(on_message)
-# bound.received.disconnect(on_message)
+spec.received.connect(on_message)
+spec.received.disconnect(on_message)
 ```
 
-| 成员 | 契约 |
-| --- | --- |
-| `spec: Spec[T]` | 只读属性，返回原声明对象 |
-| `received = Signal(object)` | 标准 Qt 信号，参数为一个完整 `Message[T]` |
+`Spec.received` 是只读属性，返回内部 `Signal(object)` 的原生声明信号，载荷为完整 `Message[T]`。不需要 `SerialForge.bind`，不再导出 `BoundSpec`。同一个 Spec 的所有槽收到同一条消息；不同对象即使 request/pattern 相同，也有各自的信号。
 
-`bind` 在 Qt 主线程调用；原 Spec 必须已注册在该实例至少一个型号中，否则抛 `CommandError`。重复绑定返回同一对象；多个实例共享声明时各自返回独立对象。型号密封后仍可订阅。
+Spec 可在模块级、Qt 应用创建前声明；首次访问 received 需已创建 Qt 应用且在 Qt 主线程。可以先订阅再注册，实际收发仍要求型号注册与设备连接。型号密封后仍可连接/断开槽。
 
 | 消息来源 | 信号载荷与次数 |
 | --- | --- |
 | SINGLE / MULTI | 每次成功命令一条 COMMAND_RESULT；MULTI 汇总后发出，LEGACY 的部分 OK 仍通知 |
 | 主动上报 / STREAM | 每个匹配且解析成功的 DEVICE_EVENT / STREAM_FRAME |
 | 初始化 / 心跳 | 当前已打开设备上对应 Spec 的成功回复 |
-| 候选探测、NO_REPLY、RAW、未知帧 | 不发绑定信号 |
+| 候选探测、NO_REPLY、RAW、未知帧 | 不发声明信号 |
 | 失败、超时、取消、解析错误 | 不发成功通知；保留现有异常入口 |
 
 库在主线程排队发射；其他线程 QObject 的槽按 Qt 连接类型执行。需要运行 Qt 事件循环，纯同步调用不负责启动它。已成功的消息没有额外 UI 交付期限；`add_done_callback` 的原截止时间不变。同时使用两种入口时两者独立通知，命令终态共享同一 Message。
 
-只订阅后续通知，不补发历史结果。断开/自动重连会丢弃旧会话尚未发射的通知和底层事件缓存，保留绑定与槽连接。绑定跟随实例，主动更换物理设备时清理旧业务订阅。已经发射给其他线程的 Qt 排队槽遵循原生 Qt 交付规则。
+只订阅后续通知，不补发历史结果。来源连接断开/自动重连会丢弃该来源尚未发射的通知和底层缓存，不会影响同一声明的其他有效来源。Spec 的槽连接保留；已发射给其他线程的 Qt 排队槽遵循原生 Qt 交付规则。不同设备/业务建议分别创建 Spec，显式共享同一对象时会广播给其全部槽。
 
 `Message.data` 始终是列表；解析帧看 `raw_frames` / `raw_frame`，`raw_data` 仍用于门面原始接收。上报/流帧的 `status=NONE`、`ok=False` 表示它不是命令终态，不应据此过滤掉有效上报。详见[声明信号、流式与上报](advanced/stream-events.md)。
 
@@ -122,7 +114,7 @@ from serialforge.advanced import BoundSpec
 - scan 只接受 mode/port/model，结果每端口最多一项且有 model_name。未注册时报 ConfigError，无命中返回 []。
 - connect 接受 DeviceInfo/list/None；非空列表取首项。model 与 target 互斥。未带型号目标先配对探测。
 - scan/connect 先回收旧会话；disconnect 不清空最近 model_name。
-- 门面 `forge.received` 只发布带非空 raw_data 的 Message；LINE 保留结束符。raw_sent 是实际写入的 bytes，两者均不带型号/端口。结构化订阅用 `forge.bind(spec).received`，不改变原始日志契约。
+- 门面 `forge.received` 只发布带非空 raw_data 的 Message；LINE 保留结束符。raw_sent 是实际写入的 bytes，两者均不带型号/端口。结构化订阅用 `spec.received`，不改变原始日志契约。
 - add_done_callback 成功闭包在 Qt 主线程投递；发送默认总期限 3 秒，失败/超时不调成功闭包。result() 读取结果或重抛错误；CommandCall.terminal_result() 可取得包含部分数据的失败消息。
 - MULTI 默认为 LEGACY；STRICT 必须达到 count/until，IDLE 至少一帧后空闲成功。Message.complete/completion_reason 表示完整性与完成原因。
 

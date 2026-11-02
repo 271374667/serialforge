@@ -1,6 +1,6 @@
 # 声明信号、流式与主动上报
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
@@ -16,14 +16,14 @@ SerialForge 为这两种非回合制场景提供了原生的处理模型。
 
 | 入口 | 接收内容 | 适用方式 |
 | --- | --- | --- |
-| `forge.bind(spec).received` | 此实例、此声明的完整解析 `Message[T]` | 持续订阅某条命令、主动上报或流帧 |
+| `spec.received` | 此声明的完整解析 `Message[T]` | 持续订阅某条命令、主动上报或流帧 |
 | `call.add_done_callback(...)` | 本次成功调用的 Message，须在发送期限内启动回调 | 某次按钮操作的就地闭包 |
 | `call.result()` / `send_sync(...)` | 成功结果，失败抛异常 | 主动读取或同步脚本 |
 | `forge.received` | 含非空 `raw_data` 的原始接收 Message | 收发日志、未知帧排查 |
 
-`forge.bind(spec)` 返回一个 `BoundSpec[T]`（具名类型在 `serialforge.advanced`）。它拥有标准 Qt `received` 信号，支持 `.connect()` / `.disconnect()`，可以连接普通函数、lambda 和 Qt 槽。
+`spec.received` 直接提供标准 Qt `Signal(object)` 的原生信号实例，支持 `.connect()` / `.disconnect()`，可连接普通函数、lambda 和 Qt 槽。声明本身保持 frozen/eq=False。
 
-`bind` 在 Qt 主线程调用；声明必须已经注册在这个实例的某个型号里。重复绑定返回同一对象，`binding.spec is spec`。型号密封后仍可以订阅，协议声明无需重建。
+Spec 可以在模块级提前创建；首次访问信号需已创建 Qt 应用并位于主线程，之后使用原生 Qt 连接规则。订阅不要求先注册；实际收发仍需把原 Spec 加入型号。密封型号不会冻结信号订阅。
 
 | 来源 | 通知次数与 category |
 | --- | --- |
@@ -32,7 +32,7 @@ SerialForge 为这两种非回合制场景提供了原生的处理模型。
 | 主动上报 | 每条匹配并解析成功的 DEVICE_EVENT |
 | STREAM | 每个匹配并解析成功的 STREAM_FRAME |
 | 当前设备的初始化、心跳 | 对应声明的成功回复同样通知 |
-| 候选探测、NO_REPLY、RAW、未知帧 | 不发绑定信号 |
+| 候选探测、NO_REPLY、RAW、未知帧 | 不发声明信号 |
 | 失败、超时、取消、解析错误 | 不发成功通知；错误仍从调用对象或 check_errors 获取 |
 
 MULTI 使用 LEGACY 时，未收齐但按空闲返回 OK 的部分结果也会通知，需查看 `message.complete`。需要确保收齐时使用 `MultiCompletion.STRICT`。
@@ -58,7 +58,7 @@ def on_data_arrived(message: Message[int]) -> None:
     print("波形数据:", message.data[0])
     print("原始帧:", message.raw_frame)
 
-forge.bind(START_STREAM).received.connect(on_data_arrived)
+START_STREAM.received.connect(on_data_arrived)
 
 # 完成型号装配并连接设备后，发起最多 60 秒的流式调用。
 ticket = forge.send_async(START_STREAM, timeout_s=60.0)
@@ -100,44 +100,36 @@ def on_alarm(message: Message[dict[str, str]]) -> None:
     alarm = message.data[0]
     print("传感器:", alarm["sensor"], "温度:", alarm["temp"])
 
-forge.bind(TEMP_ALARM).received.connect(on_alarm)
+TEMP_ALARM.received.connect(on_alarm)
 ```
 
 匹配到 `TEMP_ALARM` 后库会自动路由到 `on_alarm`，不需要自己解析原始日志或检查命令名。事件无需发送；设备上报时触发。`result_type=dict` 的捕获值保持字符串，需要强类型字段时可用数据类或自定义 parser。
 
-## 3. 多台设备共享声明
+## 3. 不同设备分别声明
 
-同一个 Spec 可以注册到多个实例，信号由各自的绑定对象持有。假定宿主已经创建 Qt 应用：
+不同设备/业务即使指令文本相同，也建议分别创建声明。假定 Qt 应用已创建，两个实例已分别注册型号 model_a / model_b：
 
 ```python
-from serialforge import SerialForge, Spec
-
-ALARM = Spec(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
-forge_a, forge_b = SerialForge(), SerialForge()
-for owner in (forge_a, forge_b):
-    device_model = owner.add_device(
-        "controller", baudrates=[115200], probe="PING", probe_pattern="PONG",
-    )
-    device_model.add(ALARM)
-
-forge_a.bind(ALARM).received.connect(lambda msg: print("设备 A:", msg.data))
-forge_b.bind(ALARM).received.connect(lambda msg: print("设备 B:", msg.data))
+alarm_a = model_a.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+alarm_b = model_b.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+alarm_a.received.connect(lambda msg: print("设备 A:", msg.data))
+alarm_b.received.connect(lambda msg: print("设备 B:", msg.data))
+assert alarm_a is not alarm_b
 ```
 
-两个实例分别连接目标设备后，各自只发射所属连接的消息。`message.spec` 都仍是原来的 `ALARM`，不复制声明；`Spec` 本身没有共享的 `received` 信号。
+信号按 Spec 对象区分，与名字或指令文本是否相同无关。若主动把同一 Spec 注册到两个实例，它收到任一有效来源的消息时会通知自己的全部槽；这是显式共享声明的广播语义。
 
 ## 4. 期限、线程与重连
 
 - 需要 Qt 事件循环。库在应用主线程排队发射；普通函数和主线程槽可以处理界面数据，其他线程 QObject 的槽按 Qt 连接类型执行。
 - 协议执行仍受发送总期限与声明时限约束。已成功的消息没有额外 UI 投递期限，只要会话有效，主线程恢复后仍可发射；`add_done_callback` 继续遵守本次发送截止时间。
-- 绑定只订阅后续通知，不补发历史结果；断开/重连使旧会话尚未发射的通知作废，并清理底层缓存。绑定和槽连接保留，自动重连后继续接收。
-- 绑定跟随 SerialForge 实例。实例主动改接另一台物理设备时，显式断开不再适用的槽；一个实例固定负责一个目标设备更便于管理。
-- `binding.received.disconnect(slot)` 解除某个槽；`call.cancel()` 取消单次调用，不解除长期订阅。窗口关闭后不再需要的订阅应主动断开。
+- 声明信号只订阅后续通知，不补发历史结果；断开/重连使旧会话尚未发射的通知作废，并清理底层缓存。Spec 的槽连接保留，自动重连后继续接收。
+- 槽连接跟随 Spec。不同设备/业务分别建声明；切换业务后不再需要的槽应显式断开。显式共享声明时，断开一个来源不影响另一个来源。
+- `spec.received.disconnect(slot)` 解除某个槽；`call.cancel()` 取消单次调用，不解除长期订阅。窗口关闭后不再需要的订阅应主动断开。
 - 已经发射给其他线程的 Qt 排队槽遵循原生 Qt 交付规则，库不能撤回已发出的信号。槽异常也按宿主 Qt 绑定的规则处理。
 
 ```python
-binding = forge.bind(TEMP_ALARM)
-binding.received.disconnect(on_alarm)
+TEMP_ALARM.received.disconnect(on_alarm)
 ```
 
 原有匹配优先级保持：命令响应、流帧、事件按协议匹配处理，不将一帧广播给所有相似 pattern。回复与上报格式相同时，应由设备协议提供可区分的标记。
@@ -151,7 +143,7 @@ Qt 的主线程虽然很强，但如果每秒钟被塞进几百个绘制事件�
 - 回调收到数据后，只负责往一个 Python `deque`（双端队列）或者数组里压数据，不碰界面；
 - 启动一个 30ms 触发一次（约 30 FPS）的 `QTimer`，每次定时器跳动时，从队列里取出这一批数据统一刷新图表。
 
-批量刷新能减少绘制开销。底层事件缓存仍受 `RuntimeConfig.event_queue_high_water` 限制，溢出计入 `forge.stats().dropped_events`；绑定信号不新增无损队列或背压保证，持续高频数据需要按实际吞吐验证。
+批量刷新能减少绘制开销。底层事件缓存仍受 `RuntimeConfig.event_queue_high_water` 限制，溢出计入 `forge.stats().dropped_events`；声明信号不新增无损队列或背压保证，持续高频数据需要按实际吞吐验证。
 
 可运行的无硬件示例见[完整示例](examples.md)，其中 `async_callbacks.py` 同时展示成功闭包、结构化流帧和主动上报。
 

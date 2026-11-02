@@ -1,6 +1,6 @@
 # 术语表
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 这页是“看不懂就跳过来”的地方。正文里第一次出现的硬件、协议和库内名词，大部分都能在
 这里找到一句人话解释。不需要从头背，遇到再查。
@@ -259,14 +259,14 @@ Qt 的发布订阅机制：信号发出，槽函数被调用。SerialForge 的 `
 
 ### received / raw_sent {: #signals }
 
-`forge.received` 发出携带非空 `raw_data` 的 Message，适合做原始字节滚动日志；解析后的命令结果可从调用句柄、闭包或绑定信号取得。
+`forge.received` 发出携带非空 `raw_data` 的 Message，适合做原始字节滚动日志；解析后的命令结果可从调用句柄、闭包或声明信号取得。
 `raw_sent` 是实际写进串口的字节，适合排查“到底发出去了什么”。
 
-### bind / BoundSpec {: #bound-spec }
+### Spec.received {: #spec-received }
 
-`forge.bind(spec)` 为某个连接实例的原声明返回设备绑定对象 `BoundSpec`；它的 `received` 信号交付完整解析 Message，适合持续订阅命令成功结果、主动上报和流帧。共享同一 Spec 的不同实例有独立信号。
+每份声明直接提供的标准 Qt 信号，交付完整解析 Message。使用 `spec.received.connect(slot)` / `.disconnect(slot)` 订阅或取消；首次访问需在已创建 Qt 应用的主线程。不同 Spec 即使指令文本相同也拥有独立信号，显式共享同一对象时会通知全部槽。
 
-`binding.received.disconnect(slot)` 解除槽订阅；断开串口或取消某次调用不会移除长期订阅。旧会话尚未发射的通知会作废，重新连接后继续接收新会话数据。详见[声明信号、流式与上报](../advanced/stream-events.md)。
+断开来源连接会丢弃该会话尚未发射的通知，但不移除 Spec 的长期订阅。完整规则见[声明信号、流式与上报](../advanced/stream-events.md)。
 
 ### 扫描 / 连接 {: #scan-connect }
 

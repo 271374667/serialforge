@@ -1,4 +1,4 @@
-"""Exercise device-local Qt subscriptions through actual simulated I/O."""
+"""Exercise declaration-owned Qt subscriptions through actual simulated I/O."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from serialforge import (
     Spec,
 )
 from serialforge.advanced import (
-    BoundSpec,
     MultiCompletion,
     RuntimeConfig,
     SerialConfig,
@@ -104,74 +103,90 @@ def rig() -> Iterator[tuple[SerialForge, SerialForge, FakeBackend]]:
             app().processEvents()
 
 
-def test_shared_spec_has_native_isolated_signals(
+def test_distinct_specs_keep_same_wire_protocol_independent(
     rig: tuple[SerialForge, SerialForge, FakeBackend],
 ) -> None:
-    """Route responses and push events to the correct owner's Qt slots."""
+    """Keep distinct business declarations independent with identical text."""
     first, second, backend = rig
-    query = Spec("Read", r"VALUE:(?P<value>\d+)", int)
-    alarm = Spec(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+    queries = [Spec("Read", r"VALUE:(?P<value>\d+)", int) for _ in range(2)]
+    alarms = [
+        Spec(pattern=r"ALARM:(?P<code>\d+)", result_type=int) for _ in range(2)
+    ]
     received: list[list[Message[Any]]] = [[], []]
-    alarms: list[list[Message[Any]]] = [[], []]
+    notices: list[list[Message[Any]]] = [[], []]
     threads: list[QThread] = []
 
     class Receiver(QObject):
-        """Verify that native Qt slots observe the application thread."""
+        """Receive a real Qt signal on the application thread."""
 
         @Slot(object)
         def on_alarm(self, message: Message[int]) -> None:
             threads.append(QThread.currentThread())
-            alarms[0].append(message)
+            notices[0].append(message)
 
     receiver = Receiver()
     for index, forge in enumerate((first, second)):
         model = forge.devices()[0]
-        model.add(query)
-        model.add(alarm)
-        bound = forge.bind(query)
-        assert isinstance(bound, BoundSpec)
-        assert bound.parent() is forge
-        assert forge.bind(query) is bound and bound.spec is query
-        bound.received.connect(received[index].append)
-        if index == 0:
-            forge.bind(alarm).received.connect(receiver.on_alarm)
-        else:
-            forge.bind(alarm).received.connect(alarms[1].append)
-    assert first.bind(query) is not second.bind(query)
+        model.add(queries[index])
+        model.add(alarms[index])
+        queries[index].received.connect(received[index].append)
+    alarms[0].received.connect(receiver.on_alarm)
+    alarms[1].received.connect(notices[1].append)
     connect(first)
     connect(second, "TWO")
-    first_result = first.send_sync(query)
-    second_result = second.send_sync(query)
+    first_result = first.send_sync(queries[0])
+    second_result = second.send_sync(queries[1])
     backend.transports[0].inject(b"ALARM:11\r\n")
     backend.transports[1].inject(b"ALARM:22\r\n")
-    wait(lambda: all(received) and all(alarms))
+    wait(lambda: all(received) and all(notices))
     assert received[0] == [first_result] and received[0][0] is first_result
     assert received[1] == [second_result] and received[1][0] is second_result
+    assert first_result.spec is queries[0] and second_result.spec is queries[1]
     assert first_result.data == [1] and second_result.data == [2]
-    assert alarms[0][0].data == [11] and alarms[1][0].data == [22]
-    assert all(items[0].spec is alarm for items in alarms)
-    assert alarms[0][0].category is MessageCategory.DEVICE_EVENT
-    assert alarms[0][0].raw_frames == (b"ALARM:11",)
+    assert notices[0][0].data == [11] and notices[1][0].data == [22]
+    assert notices[0][0].spec is alarms[0] and notices[1][0].spec is alarms[1]
+    assert notices[0][0].raw_frames == (b"ALARM:11",)
     assert threads == [app().thread()]
 
 
-def test_bind_validates_registration_identity_and_thread(
+def test_shared_spec_broadcasts_to_all_connected_slots(
     rig: tuple[SerialForge, SerialForge, FakeBackend],
 ) -> None:
-    """Reject unknown declarations and off-thread QObject construction."""
-    forge, other, _ = rig
-    query = forge.devices()[0].add("Read", "VALUE:.*")
-    with pytest.raises(CommandError, match="not registered"):
-        other.bind(query)
-    with pytest.raises(CommandError, match="not registered"):
-        forge.bind(Spec("Read", "VALUE:.*"))
-    with pytest.raises(CommandError, match="requires a Spec"):
-        forge.bind("Read")  # ty: ignore[invalid-argument-type]
+    """Explicit declaration sharing fans out each owner's successful result."""
+    first, second, _ = rig
+    shared = Spec("Read", r"VALUE:(?P<value>\d+)", int)
+    left: list[Message[int]] = []
+    right: list[Message[int]] = []
+    shared.received.connect(left.append)
+    shared.received.connect(right.append)
+    for forge in (first, second):
+        forge.devices()[0].add(shared)
+    connect(first)
+    connect(second, "TWO")
+    old = first.send_sync(shared)
+    first.disconnect()
+    current = second.send_sync(shared)
+    wait(lambda: bool(left) and bool(right))
+    assert left == right == [current]
+    assert left[0] is right[0] is current and old is not current
+    connect(first)
+    next_result = first.send_sync(shared)
+    wait(lambda: len(left) == len(right) == 2)
+    assert left[-1] is right[-1] is next_result
+
+
+def test_signal_subscription_precedes_registration_and_initializes_on_main(
+    rig: tuple[SerialForge, SerialForge, FakeBackend],
+) -> None:
+    """Subscribe before model registration and guard first QObject creation."""
+    forge, _, _ = rig
+    query = Spec("Read", "VALUE:.*")
+    observed: list[Message[str]] = []
     errors: list[Exception] = []
 
     def off_thread() -> None:
         try:
-            forge.bind(query)
+            query.received.connect(observed.append)
         except ConfigError as exc:
             errors.append(exc)
 
@@ -179,9 +194,14 @@ def test_bind_validates_registration_identity_and_thread(
     worker.start()
     worker.join(2)
     assert not worker.is_alive() and len(errors) == 1
+    query.received.connect(observed.append)
+    forge.devices()[0].add(query)
     connect(forge)
     assert forge.devices()[0].sealed
-    assert forge.bind(query).spec is query
+    result = forge.send_sync(query)
+    wait(lambda: bool(observed))
+    assert observed == [result]
+    assert "bind" not in vars(SerialForge)
 
 
 def test_multiline_aggregates_once_and_interleaved_alarm_routes_separately(
@@ -201,8 +221,8 @@ def test_multiline_aggregates_once_and_interleaved_alarm_routes_separately(
     replies: list[Message[int]] = []
     alarms: list[Message[int]] = []
     callbacks: list[Message[int]] = []
-    forge.bind(query).received.connect(replies.append)
-    forge.bind(alarm).received.connect(alarms.append)
+    query.received.connect(replies.append)
+    alarm.received.connect(alarms.append)
     connect(forge)
     call = forge.send_async(query, context={"row": 7})
     call.add_done_callback(callbacks.append)
@@ -235,7 +255,7 @@ def test_multiline_partial_notifies_only_if_status_is_success(
         completion=completion,
     )
     observed: list[Message[int]] = []
-    forge.bind(query).received.connect(observed.append)
+    query.received.connect(observed.append)
     connect(forge)
     call = forge.send_async(query)
     wait(lambda: call.done, pump=False)
@@ -258,7 +278,7 @@ def test_success_with_empty_parsed_list_is_not_filtered(
         "End", r"VALUE:.*", mode=ResponseMode.MULTI, until="END"
     )
     observed: list[Message[str]] = []
-    forge.bind(query).received.connect(observed.append)
+    query.received.connect(observed.append)
     connect(forge)
     result = forge.send_sync(query)
     wait(lambda: bool(observed))
@@ -285,7 +305,7 @@ def test_failed_calls_do_not_emit(
         wire_request, pattern, int, timeout_s=0.03, error_pattern="ERR:.*"
     )
     observed: list[Message[int]] = []
-    forge.bind(query).received.connect(observed.append)
+    query.received.connect(observed.append)
     connect(forge)
     call = forge.send_async(query)
     wait(lambda: call.done, pump=False)
@@ -303,8 +323,8 @@ def test_no_reply_raw_unknown_and_failed_push_do_not_emit(
     alarm = model.add(pattern="ALARM:(?P<code>.+)", result_type=int)
     observed: list[Message[Any]] = []
     raw: list[Message[Any]] = []
-    forge.bind(write).received.connect(observed.append)
-    forge.bind(alarm).received.connect(observed.append)
+    write.received.connect(observed.append)
+    alarm.received.connect(observed.append)
     forge.received.connect(raw.append)
     connect(forge)
     assert forge.send_sync(write).ok
@@ -326,7 +346,7 @@ def test_stream_emits_each_frame_and_no_cancel_terminal(
         "Stream", r"S:(?P<value>\d+)", int, mode=ResponseMode.STREAM
     )
     observed: list[Message[int]] = []
-    forge.bind(stream).received.connect(observed.append)
+    stream.received.connect(observed.append)
     connect(forge)
     call = forge.send_async(stream, context={"stream": 1})
     wait(lambda: len(observed) == 2)
@@ -353,7 +373,7 @@ def test_busy_main_loop_preserves_signal_but_expires_done_callback(
     query = forge.devices()[0].add("Read", "VALUE:.*")
     observed: list[Message[str]] = []
     callbacks: list[Message[str]] = []
-    forge.bind(query).received.connect(observed.append)
+    query.received.connect(observed.append)
     connect(forge)
     call = forge.send_async(query, timeout_s=0.15)
     call.add_done_callback(callbacks.append)
@@ -364,13 +384,13 @@ def test_busy_main_loop_preserves_signal_but_expires_done_callback(
     assert observed == [call.result()] and not callbacks
 
 
-def test_disconnect_drops_queued_results_but_preserves_binding(
+def test_disconnect_drops_queued_results_but_preserves_subscription(
     rig: tuple[SerialForge, SerialForge, FakeBackend],
 ) -> None:
     """Revoke queued successes when reconnecting even to the same target."""
     forge, _, _ = rig
     query = forge.devices()[0].add("Read", "VALUE:.*")
-    binding = forge.bind(query)
+    binding = query
     observed: list[Message[str]] = []
     binding.received.connect(observed.append)
     connect(forge)
@@ -379,17 +399,17 @@ def test_disconnect_drops_queued_results_but_preserves_binding(
     connect(forge)
     result = forge.send_sync(query)
     wait(lambda: bool(observed))
-    assert forge.bind(query) is binding
+    assert query is binding
     assert observed == [result] and observed[0] is result and result is not old
 
 
 def test_automatic_reconnect_revokes_old_queue_and_preserves_subscriptions(
     rig: tuple[SerialForge, SerialForge, FakeBackend],
 ) -> None:
-    """Keep a stable binding across replacement transports and init reruns."""
+    """Keep declaration slots across replacement transports and init reruns."""
     forge, _, backend = rig
     query = forge.devices()[0].add("Read", "VALUE:.*")
-    binding = forge.bind(query)
+    binding = query
     observed: list[Message[str]] = []
     binding.received.connect(observed.append)
     connect(forge)
@@ -402,7 +422,7 @@ def test_automatic_reconnect_revokes_old_queue_and_preserves_subscriptions(
     assert failed.done and not failed.terminal_result().ok
     result = forge.send_sync(query)
     wait(lambda: bool(observed))
-    assert observed == [result] and forge.bind(query) is binding
+    assert observed == [result] and query is binding
 
 
 def test_old_dispatcher_buffer_cannot_leak_across_reconnect(
@@ -413,7 +433,7 @@ def test_old_dispatcher_buffer_cannot_leak_across_reconnect(
     model = forge.devices()[0]
     alarm = model.add(pattern="ALARM:.*")
     observed: list[Message[str]] = []
-    forge.bind(alarm).received.connect(observed.append)
+    alarm.received.connect(observed.append)
     connect(forge)
     core = forge._require_core()
     dispatcher = core._dispatcher
@@ -455,8 +475,8 @@ def test_probe_is_excluded_but_initialization_and_heartbeat_emit(
     model.set_init_sequence([read])
     heartbeats: list[Message[str]] = []
     initial: list[Message[str]] = []
-    forge.bind(_PROBE).received.connect(heartbeats.append)
-    forge.bind(read).received.connect(initial.append)
+    _PROBE.received.connect(heartbeats.append)
+    read.received.connect(initial.append)
     found = forge.scan_sync(port="ONE")
     app().processEvents()
     assert len(found) == 1 and not heartbeats and not initial
@@ -466,6 +486,7 @@ def test_probe_is_excluded_but_initialization_and_heartbeat_emit(
     assert initial[0].data == ["VALUE:1"]
     assert all(message.spec is _PROBE and message.ok for message in heartbeats)
     assert len(backend.transports) == 2
+    _PROBE.received.disconnect(heartbeats.append)
 
 
 def test_no_historical_replay_and_native_slot_disconnection(
@@ -476,7 +497,7 @@ def test_no_historical_replay_and_native_slot_disconnection(
     query = forge.devices()[0].add("Read", "VALUE:.*")
     connect(forge)
     forge.send_sync(query)
-    binding = forge.bind(query)
+    binding = query
     observed: list[Message[str]] = []
     other: list[Message[str]] = []
     binding.received.connect(observed.append)
@@ -515,7 +536,7 @@ def test_signal_respects_qt_receiver_thread(
     thread.finished.connect(receiver.deleteLater)
     thread.start()
     try:
-        forge.bind(query).received.connect(
+        query.received.connect(
             receiver.receive, Qt.ConnectionType.QueuedConnection
         )
         connect(forge)

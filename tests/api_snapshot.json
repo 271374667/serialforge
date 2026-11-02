@@ -41,7 +41,6 @@
     "ReadLoopConfig",
     "RuntimeConfig",
     "HandlerStats",
-    "BoundSpec",
     "CommandCall",
     "ScanCall",
     "ConnectCall",
@@ -104,7 +103,6 @@
         "add_device": "(self, model: 'DeviceModel | str | None' = None, /, *, name: 'str | None' = None, **fields: 'Any') -> 'DeviceModel'",
         "remove_device": "(self, name: 'str') -> 'None'",
         "devices": "(self) -> 'tuple[DeviceModel, ...]'",
-        "bind": "(self, spec: 'Spec[T]', /) -> 'BoundSpec[T]'",
         "scan_async": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'ScanCall'",
         "scan_sync": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'list[DeviceInfo]'",
         "cancel_scan": "(self) -> 'None'",
@@ -180,6 +178,7 @@
         "__init__": "(self, *args: 'Any', **kwargs: 'Any') -> 'None'"
       },
       "properties": {
+        "received": "(self) -> 'SignalInstance'",
         "placeholders": "(self) -> 'tuple[str, ...]'"
       },
       "signals": {},
@@ -1352,19 +1351,6 @@
           "kw_only": false
         }
       ]
-    },
-    "serialforge.advanced.BoundSpec": {
-      "overloads": {},
-      "methods": {
-        "__init__": "(self, spec: 'Spec[T]', parent: 'QObject') -> 'None'"
-      },
-      "properties": {
-        "spec": "(self) -> 'Spec[T]'"
-      },
-      "signals": {
-        "received": "Signal(object)"
-      },
-      "attributes": {}
     },
     "serialforge.advanced.CommandCall": {
       "overloads": {},

@@ -1,6 +1,6 @@
 # 快速开始
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 安装库并选择 Qt 绑定：
 
@@ -64,11 +64,11 @@ alarm = model.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
 def on_alarm(message: Message[int]) -> None:
     print("报警码:", message.data[0])
 
-forge.bind(alarm).received.connect(on_alarm)
+alarm.received.connect(on_alarm)
 ```
 
 连接设备后，由 Qt 事件循环派发消息；GUI 使用自己的主事件循环，同步脚本需要显式运行事件循环才能处理信号。无需发送这个事件声明，匹配到设备上报就会调用函数。`data` 是列表，一条上报取 `data[0]`。
 
-同样的绑定方式支持命令成功回复和流帧。每个连接实例分别绑定，同一 Spec 的多设备消息不会合流；错误从已有异常入口获取。原始字节日志使用 `forge.received`，两种 received 的完整区别见[声明信号、流式与上报](../advanced/stream-events.md)。
+同样的绑定方式支持命令成功回复和流帧。不同设备/业务分别声明 Spec，即使指令文本相同也互不影响；显式共享同一个对象则通知它的全部槽；错误从已有异常入口获取。原始字节日志使用 `forge.received`，两种 received 的完整区别见[声明信号、流式与上报](../advanced/stream-events.md)。
 
 接着阅读[多型号扫描与连接](../advanced/scan-connect.md)或运行[完整示例](examples.md)。

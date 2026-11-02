@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         QThread,
         QTimer,
         Signal,
+        SignalInstance,
         Slot,
     )
 else:
@@ -69,6 +70,7 @@ else:
             QThread,
             QTimer,
             Signal,
+            SignalInstance,
             Slot,
         )
     elif selected == "PyQt6":
@@ -79,6 +81,9 @@ else:
             Qt,
             QThread,
             QTimer,
+        )
+        from PyQt6.QtCore import (
+            pyqtBoundSignal as SignalInstance,
         )
         from PyQt6.QtCore import (
             pyqtProperty as Property,
@@ -99,6 +104,9 @@ else:
             QTimer,
         )
         from PyQt5.QtCore import (
+            pyqtBoundSignal as SignalInstance,
+        )
+        from PyQt5.QtCore import (
             pyqtProperty as Property,
         )
         from PyQt5.QtCore import (
@@ -116,6 +124,7 @@ __all__ = [
     "QThread",
     "QTimer",
     "Signal",
+    "SignalInstance",
     "Slot",
     "Property",
 ]

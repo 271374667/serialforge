@@ -89,6 +89,37 @@ else:
     assert result.returncode == 0, result.stderr
 
 
+def test_spec_is_lazy_until_signal_subscription() -> None:
+    """Permit module-level declarations without creating Qt runtime objects."""
+    result = run("""
+import gc, weakref
+from serialforge import Spec
+from serialforge.errors import ConfigError
+from serialforge.qt_core import QCoreApplication
+from serialforge.spec_signals import SpecSignals
+spec = Spec(pattern='EVENT')
+assert QCoreApplication.instance() is None
+assert SpecSignals.existing(spec) is None
+try:
+    spec.received
+except ConfigError:
+    pass
+else:
+    raise AssertionError('subscription requires the host application')
+app = QCoreApplication([])
+notices = []
+spec.received.connect(notices.append)
+spec.received.emit('event')
+assert notices == ['event']
+reference = weakref.ref(spec)
+del spec
+gc.collect()
+assert reference() is None
+assert not list(SpecSignals._emitters)
+""")
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("api", ["pyside2", "invalid"])
 def test_invalid_binding_selection_raises(api: str) -> None:
     """Reject unsupported or unknown selections before initializing

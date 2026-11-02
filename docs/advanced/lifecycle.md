@@ -1,6 +1,6 @@
 # 生命周期与重连
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 > 正常的通信像开店：早晨开门营业、白天招待客人、晚上打烊锁门；意外断线就像遭遇断电，关键在于电来了之后能不能自己爬起来。
 
@@ -32,18 +32,18 @@ SerialForge 在这方面做了严格的双重防护：
 
 ## 绑定订阅在断开与重连时的行为
 
-`forge.bind(spec).received` 的槽连接与串口会话分开管理：
+`spec.received` 的槽连接与串口会话分开管理：
 
 - 正常断开、准备扫描、连接失败或进入自动重连时，旧会话尚未发射的成功通知作废，底层缓存的旧上报/流帧也会清理。
-- 绑定对象和 `.connect(slot)` 保留；重新连接后使用同一绑定对象，不需要反复添加同一个槽。
+- Spec 和 `.connect(slot)` 保留；重新连接后沿用同一 Spec，不需要反复添加同一个槽。
 - 已成功消息在会话有效时允许主线程延后处理，没有额外 UI 交付期限；单次 `add_done_callback` 的期限保持不变。
-- 绑定跟随 SerialForge 实例，主动换另一台物理设备时，应断开不再适用的业务槽。一个实例固定管理一个目标设备更便于隔离。
+- 槽连接跟随 Spec，单个连接断开不会清除声明的槽。不同业务建议分别创建声明；如果显式共享同一 Spec，另一个有效连接仍能向其全部槽通知。
 - 隔离截至库发射信号前；已经发射到其他线程的 Qt 排队槽由 Qt 按连接规则交付。
 
 关闭窗口时，若连接实例还会继续使用，应解除该窗口的长期订阅：
 
 ```python
-self.alarm_binding.received.disconnect(self.on_alarm)
+self.ALARM.received.disconnect(self.on_alarm)
 # 取消某个单次调用不会解除这条长期订阅。
 self.pending_call.cancel()
 ```
@@ -61,7 +61,7 @@ self.pending_call.cancel()
                                                        │
 3. 业务通讯 ◀──────────────────────────────────────────┘
       ├── 发送控制指令: forge.send_async().add_done_callback(...)
-      ├── 订阅解析结果: forge.bind(spec).received.connect(...)
+      ├── 订阅解析结果: spec.received.connect(...)
       ├── 观察收发数据: forge.received.connect(...) / forge.raw_sent.connect(...)
       └── 监控连接状态: forge.connection_state_changed.connect(...)
                                │
@@ -119,7 +119,7 @@ model = forge.add_device("controller",
 model.set_init_sequence([INIT_CFG, CALIBRATE])
 ```
 
-当前连接的初始化、心跳若使用已绑定的 Spec，成功回复也会进入绑定信号。扫描与连接时的候选探测不触发绑定信号，原始探测字节仍可从门面日志信号观察。
+当前连接的初始化、心跳若使用已绑定的 Spec，成功回复也会进入声明信号。扫描与连接时的候选探测不触发声明信号，原始探测字节仍可从门面日志信号观察。
 
 你再也不需要在每次重连的回调里手忙脚乱地重复写初始化代码了。
 

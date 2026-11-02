@@ -1,6 +1,6 @@
 # 完整示例
 
-> 基线 commit: `4573487`（2026-11-02）
+> 基线 commit: `177eac1` + Spec.received（开发工作树，2026-11-02）
 
 先选与你项目最接近的示例运行，再对照代码接入自己的设备。
 
@@ -37,7 +37,7 @@ uv run python examples/advanced/interactive.py
 - 在类的 `__init__` 里集中声明所有 `Spec`；
 - 连接时走 `scan_async(...)`，在扫描完成的闭包里衔接 `connect_async(devices[0])`；
 - 业务发送使用 `send_async(...).add_done_callback(闭包)`；
-- 长期消费使用 `forge.bind(spec).received.connect(slot)`，命令回复、流帧和主动上报分别绑定；原始日志仍用 `forge.received`；
+- 长期消费使用 `spec.received.connect(slot)`，命令回复、流帧和主动上报分别绑定；原始日志仍用 `forge.received`；
 - 采集使用 `STREAM`，并通过紧急优先级发 `STOP` 与本地 `cancel()` 配合平稳收尾。
 
 运行输出（节选）：
@@ -49,20 +49,20 @@ uv run python examples/advanced/interactive.py
   回调: [VersionInfo(version='1.02')]  context=7
   done=True  callback_expired=False
   闭包 / result() 同一对象: True
-  绑定信号 / 闭包 / result() 同一对象: True
+  声明信号 / 闭包 / result() 同一对象: True
   同期原始接收行: b'Software version 1.02\r\n'
 
 === 2. 超时不回调，失败从 result() 重抛 ===
   done=True  成功闭包执行次数=0
   result() 重抛 CommandTimeoutError
 
-=== 3. STREAM 解析帧从绑定信号来，cancel() 收尾 ===
+=== 3. STREAM 解析帧从声明信号来，cancel() 收尾 ===
   流式解析值: {'value': '1'}
   流式解析值: {'value': '2'}
   流式解析值: {'value': '3'}
   流式命令终态: cancelled
 
-=== 4. 设备主动上报从绑定信号来 ===
+=== 4. 设备主动上报从声明信号来 ===
   温度解析值: Telemetry(celsius=22)
   报警解析值: Alarm(code='42')
   非命令终态: category=device_event, ok=False
@@ -111,7 +111,7 @@ uv run python examples/advanced/interactive.py
 
 ## 3. 五种对话模式全家福
 
-`quick_start.py` 演示五种响应模式的基本收发，保留 `forge.received` 打印原始报文的用法。需要解析后的流数据和主动上报时，使用上面的 `async_callbacks.py` 与绑定信号。
+`quick_start.py` 演示五种响应模式的基本收发，保留 `forge.received` 打印原始报文的用法。需要解析后的流数据和主动上报时，使用上面的 `async_callbacks.py` 与声明信号。
 
 运行输出（节选）：
 
