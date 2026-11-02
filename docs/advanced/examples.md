@@ -1,5 +1,7 @@
 # 完整示例
 
+> 基线 commit: `4573487`（2026-11-02）
+
 先选与你项目最接近的示例运行，再对照代码接入自己的设备。
 
 所有示例都依赖仓库自带的虚拟串口设备引擎（`examples/virtual_device.py`），在任何电脑上拉下代码就能直接跑，完全不需要真实硬件。
@@ -12,7 +14,7 @@
 
 | 文件路径 | 演示的核心特性 | 适合的场景 |
 | --- | --- | --- |
-| `examples/advanced/async_callbacks.py` | **推荐生产主干**：集中声明 + 异步扫描连接 + 主线程闭包消费 + STREAM 采集与取消 | 绝大多数标准化桌面 GUI 软件的骨架 |
+| `examples/advanced/async_callbacks.py` | 集中声明 + 异步扫描连接 + 成功闭包 + 按声明绑定的回复、STREAM 和上报 | 使用结构化消息与 Qt 槽的桌面软件 |
 | `examples/advanced/auto_connect.py` | 扫描参数（VID/PID 过滤、`FIRST_MATCH` 先到先得）与三种连接入口 | 需要自动化寻机、即插即用的现场测试工具 |
 | `examples/advanced/quick_start.py` | 五种对话模式全家福（单收、多收、流式、主动上报、无回复） | 协议复杂、同时包含采集与控制的设备 |
 | `examples/advanced/multi_models.py` | 两个型号共享 READ?，配对扫描并切换命令集 | 多型号设备接入 |
@@ -35,6 +37,7 @@ uv run python examples/advanced/interactive.py
 - 在类的 `__init__` 里集中声明所有 `Spec`；
 - 连接时走 `scan_async(...)`，在扫描完成的闭包里衔接 `connect_async(devices[0])`；
 - 业务发送使用 `send_async(...).add_done_callback(闭包)`；
+- 长期消费使用 `forge.bind(spec).received.connect(slot)`，命令回复、流帧和主动上报分别绑定；原始日志仍用 `forge.received`；
 - 采集使用 `STREAM`，并通过紧急优先级发 `STOP` 与本地 `cancel()` 配合平稳收尾。
 
 运行输出（节选）：
@@ -46,17 +49,23 @@ uv run python examples/advanced/interactive.py
   回调: [VersionInfo(version='1.02')]  context=7
   done=True  callback_expired=False
   闭包 / result() 同一对象: True
+  绑定信号 / 闭包 / result() 同一对象: True
   同期原始接收行: b'Software version 1.02\r\n'
 
 === 2. 超时不回调，失败从 result() 重抛 ===
   done=True  成功闭包执行次数=0
   result() 重抛 CommandTimeoutError
 
-=== 3. STREAM 原始帧从 received 来，cancel() 收尾 ===
-  流式原始帧: b'ADC 1\r\n'
-  流式原始帧: b'ADC 2\r\n'
-  流式原始帧: b'ADC 3\r\n'
+=== 3. STREAM 解析帧从绑定信号来，cancel() 收尾 ===
+  流式解析值: {'value': '1'}
+  流式解析值: {'value': '2'}
+  流式解析值: {'value': '3'}
   流式命令终态: cancelled
+
+=== 4. 设备主动上报从绑定信号来 ===
+  温度解析值: Telemetry(celsius=22)
+  报警解析值: Alarm(code='42')
+  非命令终态: category=device_event, ok=False
 ```
 
 完整源码：
@@ -102,7 +111,7 @@ uv run python examples/advanced/interactive.py
 
 ## 3. 五种对话模式全家福
 
-`quick_start.py` 把日常能用到的五种响应模式串烧在一起演示。所有命令结果统一从异步闭包中取，而原始报文则通过 `received` 信号打印。
+`quick_start.py` 演示五种响应模式的基本收发，保留 `forge.received` 打印原始报文的用法。需要解析后的流数据和主动上报时，使用上面的 `async_callbacks.py` 与绑定信号。
 
 运行输出（节选）：
 

@@ -10,12 +10,13 @@
 3. 发送与消费写在同一个函数里：``send_async(命令).add_done_callback(闭包)``，
    闭包统一排队到 Qt 应用主线程，可以直接更新界面。
 
-示例同时覆盖三条异步路径：
+示例同时覆盖四条异步路径：
 
 - 成功：闭包拿到 ``Message``，与调用句柄的 ``result()`` 是同一个对象。
 - 失败：默认 3 秒超时/失败不执行成功闭包，用 ``call.result()`` 重抛类型化异常。
-- 流式：``STREAM`` 只能异步发送；解析帧不进入 ``received``，示例从
-  ``received`` 的非空 ``raw_data`` 观察流字节，用 ``cancel()`` 收尾。
+- 流式：``forge.bind(MONITOR).received`` 逐帧交付解析后的 ``Message``，
+  ``forge.received`` 继续保留原始日志；用设备 STOP 与本地 ``cancel()`` 收尾。
+- 上报：每个事件 Spec 分别绑定自己的槽函数，不需要检查原始字节前缀。
 
 虚拟设备与它的指令集见 ``examples/virtual_device.py``。
 运行：``uv run python examples/advanced/async_callbacks.py``
@@ -35,9 +36,14 @@ if __package__ in {None, ""}:
 
 from examples.qt_app import QCoreApplication
 from examples.virtual_device import (
+    ALARM,
     MONITOR,
+    REPORT,
     STOP,
+    TELEMETRY,
     VERSION,
+    Alarm,
+    Telemetry,
     VersionInfo,
     VirtualDevice,
 )
@@ -72,11 +78,24 @@ class AsyncCallbackDemo:
         self.VERSION = self._model.add(VERSION)
         self.MONITOR = self._model.add(MONITOR)
         self.STOP = self._model.add(STOP)
+        self.REPORT = self._model.add(REPORT)
+        self.TELEMETRY = self._model.add(TELEMETRY)
+        self.ALARM = self._model.add(ALARM)
         self.SILENT = self._model.add("NoAnswer", r"ANSWER \d+")
         # 闭包收到的 Message、以及非空原始接收行。
         self._callbacks: list[Message[Any]] = []
         self._raw: list[Message[Any]] = []
+        self._versions: list[Message[VersionInfo]] = []
+        self._stream: list[Message[dict[str, str]]] = []
+        self._telemetry: list[Message[Telemetry]] = []
+        self._alarms: list[Message[Alarm]] = []
         self._forge.received.connect(self._raw.append)
+        self._forge.bind(self.VERSION).received.connect(self._versions.append)
+        self._forge.bind(self.MONITOR).received.connect(self._stream.append)
+        self._forge.bind(self.TELEMETRY).received.connect(
+            self._telemetry.append
+        )
+        self._forge.bind(self.ALARM).received.connect(self._alarms.append)
         self._connected = False
         self._connect_error: bool = False
 
@@ -88,13 +107,14 @@ class AsyncCallbackDemo:
                 self._demo_done_callback()
                 self._demo_failure_keeps_callback_silent()
                 self._demo_stream_cancel()
+                self._demo_device_events()
             except SerialForgeError as error:
                 print(f"[连接失败] {error}")
                 return 1
             finally:
                 # 退出前断开：它会等 I/O 线程停下来，避免解释器结束时线程悬挂。
                 self._forge.disconnect()
-        print("\n[完成] 三条异步路径都演示过了")
+        print("\n[完成] 四条异步路径都演示过了")
         return 0
 
     def _connect(self) -> None:
@@ -147,6 +167,10 @@ class AsyncCallbackDemo:
         self._wait_until(lambda: len(self._callbacks) >= 2)
         same = self._callbacks[1] is call.result()
         print(f"  闭包 / result() 同一对象: {same}")
+        self._wait_until(lambda: bool(self._versions))
+        assert len(self._versions) == 1
+        assert self._versions[0] is message is call.result()
+        print("  绑定信号 / 闭包 / result() 同一对象: True")
         if self._raw:
             print(f"  同期原始接收行: {self._raw[-1].raw_data!r}")
 
@@ -172,32 +196,41 @@ class AsyncCallbackDemo:
             print(f"  result() 重抛 {type(error).__name__}")
 
     def _demo_stream_cancel(self) -> None:
-        """3. STREAM 原始帧从 received 来，cancel() 给出终态。"""
-        print("\n=== 3. STREAM 原始帧从 received 来，cancel() 收尾 ===")
-        self._raw.clear()
+        """3. 绑定信号逐帧交付解析值，cancel() 给出本地终态。"""
+        print("\n=== 3. STREAM 解析帧从绑定信号来，cancel() 收尾 ===")
+        self._stream.clear()
         # 流的存活期限来自这一次调用：默认 3 秒会把它掐断。
         ticket = self._forge.send_async(self.MONITOR, timeout_s=60.0)
-        self._wait_until(lambda: len(self._stream_lines()) >= 3)
+        self._wait_until(lambda: len(self._stream) >= 3)
         # STOP 是 NO_REPLY，能在流里插队发出，让设备停止吐帧。
         stop = self._forge.send_async(
             self.STOP, priority=CommandPriority.URGENT
         )
         self._wait_until(lambda: stop.done)
         stop.result()
-        # cancel() 只影响本地调用：已经写出去的帧照旧会到达 received。
+        # cancel() 不替代设备停止指令；绑定信号不发取消终态。
         ticket.cancel()
         self._wait_until(lambda: ticket.done)
-        for line in self._stream_lines():
-            print(f"  流式原始帧: {line.raw_data!r}")
+        for message in self._stream:
+            assert message.spec is self.MONITOR
+            print(f"  流式解析值: {message.data[0]}")
         print(f"  流式命令终态: {self._status(ticket)}")
 
-    def _stream_lines(self) -> list[Message[Any]]:
-        """按非空 raw_data 的前缀筛流式帧，received 不提供解析值。"""
-        return [
-            message
-            for message in self._raw
-            if message.raw_data.startswith(b"ADC ")
-        ]
+    def _demo_device_events(self) -> None:
+        """4. 温度与报警各自路由到声明绑定的独立槽函数。"""
+        print("\n=== 4. 设备主动上报从绑定信号来 ===")
+        start = self._forge.send_async(self.REPORT, params={"period_ms": 20})
+        self._wait_until(lambda: start.done)
+        start.result()
+        self._wait_until(lambda: bool(self._telemetry) and bool(self._alarms))
+        stop = self._forge.send_async(self.REPORT, params={"period_ms": 0})
+        self._wait_until(lambda: stop.done)
+        stop.result()
+        alarm = self._alarms[0]
+        assert alarm.spec is self.ALARM
+        print(f"  温度解析值: {self._telemetry[0].data[0]}")
+        print(f"  报警解析值: {alarm.data[0]}")
+        print(f"  非命令终态: category={alarm.category.value}, ok={alarm.ok}")
 
     @staticmethod
     def _status(call: Any) -> str:

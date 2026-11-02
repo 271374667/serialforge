@@ -1,5 +1,7 @@
 # 发送、回调与取消
 
+> 基线 commit: `4573487`（2026-11-02）
+
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
 > 发送一条指令就像在餐厅下单：你可以站在柜台死等，也可以拿个叫号牌回座位喝茶。
@@ -24,6 +26,30 @@ call.add_done_callback(lambda msg: self.label.setText(str(msg.data[0])))
 - **`send_async`**：立刻返回一个调用句柄 `CommandCall`。你把要干的事情写在回调闭包里，**这个闭包百分之百由 Qt 主线程驱动**，你在里面操作任何 QLabel、QTableWidget 都绝对线程安全。
 
 ---
+
+## 持续订阅某条声明的成功结果
+
+如果每次发送都要交给同一个函数处理，可以先绑定一次：
+
+```python
+def on_temperature(message: Message[float]) -> None:
+    self.label.setText(str(message.data[0]))
+
+forge.bind(GET_TEMP).received.connect(on_temperature)
+call = forge.send_async(GET_TEMP)
+```
+
+`GET_TEMP` 必须已注册在 forge 的某个型号中；绑定在 Qt 主线程进行。`send_sync` / `send_async` 成功都会触发，SINGLE/MULTI 每次命令一次汇总，NO_REPLY 不触发。命令的原始 Spec 与终态 Message 保持身份。
+
+| 行为 | `forge.bind(spec).received` | `call.add_done_callback(...)` |
+| --- | --- | --- |
+| 范围 | 此实例、此声明的后续成功消息；也支持上报和流帧 | 本次成功调用 |
+| 主线程延迟到发送期限后 | 会话仍有效就交付已成功的消息 | 不再启动闭包，结果仍可读取 |
+| 后注册 | 不补发历史终态 | 成功结果在截止时间内可排队回放 |
+| 失败/超时/取消 | 不通知成功结果 | 不执行成功闭包 |
+| 清理 | 信号 disconnect(slot)，断开设备后订阅仍保留 | call.cancel() 撤销本次剩余闭包 |
+
+两种通知同时使用时各自生效，均需运行 Qt 事件循环。原始日志仍连接 `forge.received`；详细规则见[声明信号、流式与上报](stream-events.md)。
 
 ## 动态传参：`params` 占位符
 
@@ -92,7 +118,7 @@ forge.send_async(STOP, priority=CommandPriority.URGENT)
 
 `send_async` 的 `timeout_s` 默认是 **3.0 秒**。这个时间究竟在等什么？
 
-它计量的是**从你点击发送、进入队列排队、物理发出、设备思考回包，一直到数据送回 Qt 主线程**的全过程总耐心。
+调用期限从提交时开始，包含排队、发送、协议响应和单次成功闭包的启动资格。主线程阻塞超过期限时，已经成功的命令仍保留成功结果，闭包过期；绑定信号在会话有效时仍可稍后交付。
 
 这里有一个关键区别：
 - **`Spec.timeout_s`（协议预算）**：声明命令时写的超时（默认 1 秒），表示从发出去到设备吐出第一帧的最大允许时间。

@@ -1,5 +1,7 @@
 # 快速开始
 
+> 基线 commit: `4573487`（2026-11-02）
+
 安装库并选择 Qt 绑定：
 
 ```powershell
@@ -49,5 +51,24 @@ call.add_done_callback(on_scanned)
 
 成功闭包在主线程执行；失败从句柄的 `result()` 读取。默认发送总期限 3 秒，包含队列等待和回调投递；超时不执行成功闭包。
 同步方法会阻塞调用线程，界面按钮槽中应使用异步路径。
+
+## 持续接收设备上报
+
+在首次扫描/连接前，给型号添加事件声明，然后绑定业务函数：
+
+```python
+from serialforge import Message
+
+alarm = model.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+
+def on_alarm(message: Message[int]) -> None:
+    print("报警码:", message.data[0])
+
+forge.bind(alarm).received.connect(on_alarm)
+```
+
+连接设备后，由 Qt 事件循环派发消息；GUI 使用自己的主事件循环，同步脚本需要显式运行事件循环才能处理信号。无需发送这个事件声明，匹配到设备上报就会调用函数。`data` 是列表，一条上报取 `data[0]`。
+
+同样的绑定方式支持命令成功回复和流帧。每个连接实例分别绑定，同一 Spec 的多设备消息不会合流；错误从已有异常入口获取。原始字节日志使用 `forge.received`，两种 received 的完整区别见[声明信号、流式与上报](../advanced/stream-events.md)。
 
 接着阅读[多型号扫描与连接](../advanced/scan-connect.md)或运行[完整示例](examples.md)。

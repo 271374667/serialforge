@@ -1,18 +1,20 @@
 # 原始接收与日志
 
-> 原始数据流就像厨房收银机里吐出的每一张流水小票；而精细解析好的菜品报表，请去调用句柄那里领。
+> 基线 commit: `4573487`（2026-11-02）
+
+原始报文用于观察线上字节，解析后的业务消息通过调用结果或按设备绑定的信号交付。
 
 做上位机软件，界面右侧或底部往往会预留一个大文本框，像串口调试助手一样实时滚动显示“发了什么、收了什么”。
 
 很多初学者自己写信号时，容易把原始字节、解析后的对象、命令结束通知全部塞进同一个 Signal 里。结果就是日志窗口疯狂复读：下位机回了一句 `OK`，日志框里瞬间把原始数据、解析帧、状态变更打印了三四遍，刷屏刷得让人眼晕。
 
-SerialForge 的门面非常克制地仅公开了三个核心信号，分工极度明确。
+`SerialForge` 门面仍保留三个信号；新增的结构化信号位于 `forge.bind(spec)` 返回的绑定对象上。
 
 ---
 
 ## 门面仅有的三个信号
 
-这三个信号全部由 Qt 主线程负责派发，你可以直接连接到 UI 槽函数：
+这三个信号全部在 Qt 主线程发射。连接到其他线程 QObject 的槽时，其执行线程仍遵循 Qt 连接规则。
 
 | 信号名称 | 参数类型 | 派发时机与用途 |
 | --- | --- | --- |
@@ -38,7 +40,19 @@ SerialForge 的门面非常克制地仅公开了三个核心信号，分工极�
 - 在默认的 `LINE` 行模式下：每当拼装好一行完整的原始文本（末尾保留换行符），就派发一次。
 - 在二进制或无换行模式下：只要串口单次 `read()` 读到了非空字节，就原样派发一次。
 
-至于解析出来的强类型数据类、字典、命令状态，它们会安静地通过你的异步回调或者 `send_sync()` 的返回值递交，绝不来污染原始报文视窗。
+解析后的数据类、字典和命令状态通过 `send_sync()`、调用句柄、成功闭包或 `forge.bind(spec).received` 交付。上报和流数据通常使用绑定信号：
+
+```python
+# model 已注册到 forge，声明需在首次扫描/连接前添加。
+alarm = model.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+
+def on_alarm(message: Message[int]) -> None:
+    print("报警码:", message.data[0], "原始帧:", message.raw_frame)
+
+forge.bind(alarm).received.connect(on_alarm)
+```
+
+`forge.received` 的 `raw_data` 保留原始接收定界；绑定信号的解析消息看 `data` 与 `raw_frames`，无需自己检查原始字节前缀。完整的触发和重连规则见[声明信号、流式与上报](stream-events.md)。
 
 ---
 
@@ -72,13 +86,16 @@ forge.received.connect(on_raw_received)
 通过 `serialforge.advanced.LogConfig`，你可以开启落盘的文件日志：
 
 ```python
+from pathlib import Path
+
 from serialforge.advanced import LogConfig
 
 log_cfg = LogConfig(
     enabled=True,
-    directory="./logs",      # 日志存放目录
-    max_bytes=10 * 1024 * 1024,  # 单个文件 10MB
-    backup_count=5,          # 最多保留 5 个归档文件
+    save_to_file=True,
+    dir=Path("./logs"),
+    max_file_bytes=10 * 1024 * 1024,
+    max_files=5,
 )
 
 forge = SerialForge(log=log_cfg)

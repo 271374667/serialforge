@@ -1,12 +1,14 @@
 # 声明与响应模式
 
+> 基线 commit: `4573487`（2026-11-02）
+
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
 > 声明就是替你的上位机起草一份“协议契约”：我发什么指令、你回什么规则、收到后怎么自动打包成 Python 对象。
 
 在传统的串口代码里，我们经常看到这样的场景：几十个不同功能的地方散落着类似 `ser.write(b"READ\r\n")`，紧接着后面跟着几行 `ser.readline().decode().strip().split(",")`。一旦下位机固件改了一个字母，满屏的字符串切片瞬间翻车。
 
-SerialForge 提倡**集中声明**：把所有和协议相关的细节写在一处。每一个声明对象都是冻结且不可变的，库在全链路内部严格保持对象的身份同一性。这意味着在回调函数里，你可以底气十足地使用 `message.spec is READ_VOLTAGE` 来分流处理，不需要猜字符串。
+SerialForge 提倡**集中声明**：把协议规则写在一处。每个声明对象都是冻结的，注册、解析和结果全链路保留身份。可通过 `message.spec is READ_VOLTAGE` 判断声明，也可以直接用 `forge.bind(READ_VOLTAGE).received` 连接业务函数，让库按实例和声明完成路由。
 
 ---
 
@@ -75,6 +77,16 @@ ALARM = model.add(pattern=r"ALARM:\s*(?P<code>\d+)", result_type=int)
   ```
 
 如果设备吐了两行就因为某种原因卡壳闭嘴了，`idle_timeout_s`（默认 0.3 秒）行间超时会保护你，库会提前终止等待并产出终态，绝不把线程吊死在半空中。
+
+用 `serialforge.advanced.MultiCompletion` 明确完成要求：
+
+| completion | 声明要求 | 收到部分数据后空闲 |
+| --- | --- | --- |
+| `LEGACY`（默认） | count / until 二选一 | 可返回 OK，但未达目标时 complete=False |
+| `STRICT` | count / until 二选一 | 未达目标则 TIMEOUT，部分结果保留 |
+| `IDLE` | 不设 count / until | 至少一帧后空闲成功，complete=True |
+
+`forge.bind(spec).received` 只看命令是否成功，LEGACY 的部分 OK 也会通知。业务要求收齐时显式使用 STRICT，并用 `message.complete` / `completion_reason` 判断完整性；失败的部分数据从异常的 `result` 或 `call.terminal_result()` 获取。
 
 ### 2. 流式采集（STREAM）
 流式命令发出去后，设备会源源不断地往外吐数据。这种命令**只能通过异步 `send_async` 发送**，调用时给的超时时间就是你的最大采集时长。想要中途关掉水龙头，详见后续的 [流式与主动上报](stream-events.md) 章节。
@@ -150,7 +162,9 @@ def parse_hex_crc(raw: str) -> dict:
     # 自定义解码与校验逻辑...
     return {"val": payload[0]}
 
-CUSTOM_CMD = model.add("GET_RAW", r"[0-9A-F]+", parser=parse_hex_crc)
+CUSTOM_CMD = model.add(
+    "GET_RAW", r"[0-9A-F]+", result_type=dict, parser=parse_hex_crc,
+)
 ```
 
 ---
@@ -161,6 +175,9 @@ CUSTOM_CMD = model.add("GET_RAW", r"[0-9A-F]+", parser=parse_hex_crc)
 - 单条回复（`SINGLE`）：单元素列表 `[result]`
 - 多条回复（`MULTI`）：多元素列表 `[result1, result2, ...]`
 - 无回复（`NO_REPLY`）：空列表 `[]`
+- 主动上报与流帧：单元素列表 `[value]`，从 `forge.bind(spec).received` 读取
+
+`Spec` 保持不可变，信号由 `forge.bind(spec)` 返回的设备绑定对象持有；同一个声明可供多个连接实例共享，各实例的订阅相互隔离。绑定只接收成功数据，`NO_REPLY` 的写入成功仍从调用对象或成功闭包读取。
 
 这种一致性设计的最大好处是，你在处理返回数据时永远只需要关注 `msg.data`，不需要做繁琐的 `isinstance(data, list)` 分支判断。
 

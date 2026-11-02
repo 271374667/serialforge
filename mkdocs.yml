@@ -1,5 +1,5 @@
 site_name: SerialForge
-site_description: 面向 Windows 10/11 x64 的 PySide6 串口通讯库
+site_description: 面向 Windows 10/11 x64 的 QtCore 串口通讯库，支持 PySide6、PyQt6 和 PyQt5
 site_url: https://271374667.github.io/serialforge/
 repo_url: https://github.com/271374667/serialforge
 repo_name: 271374667/serialforge
@@ -20,7 +20,7 @@ nav:
       - 发送、回调与取消: advanced/sending.md
       - 扫描与连接: advanced/scan-connect.md
       - 原始接收与日志: advanced/receiving.md
-      - 流式与主动上报: advanced/stream-events.md
+      - 声明信号、流式与上报: advanced/stream-events.md
       - 接收定界与编码: advanced/framing.md
       - 生命周期与重连: advanced/lifecycle.md
       - 错误与诊断: advanced/errors.md

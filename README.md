@@ -1,5 +1,7 @@
 # SerialForge
 
+> 基线 commit: `4573487`（开发工作树，2026-11-02）
+
 面向 Windows 10/11 x64、Python 3.11+ 的 QtCore 串口通讯库，支持 PySide6、PyQt6 和 PyQt5。
 声明设备型号和命令后，库负责发现、收发、帧定界、排队、超时及重连。
 
@@ -70,3 +72,33 @@ uv run python examples/advanced/interactive.py
 
 [快速开始](docs/beginner/getting-started.md) · [扫描与连接](docs/advanced/scan-connect.md) ·
 [声明与响应](docs/advanced/declarations.md) · [API](docs/api.md)
+
+## 按设备订阅命令回复和主动上报
+
+使用 `forge.bind(spec).received` 把某条声明连接到业务槽函数。库按这个 `SerialForge` 实例路由，槽函数收到完整的 `Message`，`data` 仍为列表：
+
+```python
+from serialforge import Message, SerialForge
+
+forge = SerialForge(application="core")
+model = forge.add_device(
+    "controller", baudrates=[115200], probe="PING", probe_pattern="PONG",
+)
+alarm = model.add(pattern=r"ALARM:(?P<code>\d+)", result_type=int)
+
+def on_alarm(message: Message[int]) -> None:
+    print("报警码:", message.data[0])
+
+binding = forge.bind(alarm)
+binding.received.connect(on_alarm)
+# 取消这个槽的订阅：binding.received.disconnect(on_alarm)
+```
+
+声明要在首次扫描/连接前加入型号；信号可以在型号密封后连接或断开。以上代码完成注册与订阅，实际接收还需要连接设备并运行 Qt 事件循环；GUI 使用宿主应用的事件循环，脚本可运行 `QCoreApplication.instance().exec()`。
+
+- 单条回复成功后通知一次，多条回复按声明完成规则成功结束后通知一次汇总；主动上报和流数据逐帧通知。
+- 同一 `Spec` 可注册到多个实例；每个实例分别 `bind`，各自的槽只接收所属实例的消息。原始 `message.spec` 保持身份。
+- 扫描探测、失败、超时、取消、`NO_REPLY` 不触发这个信号；当前连接上的初始化、心跳成功回复会触发。
+- 绑定信号没有额外的主线程交付期限；已成功消息可稍后交付，但旧会话尚未发射的通知会在断开/重连时作废。订阅保留，跟随所属实例；主动换物理设备时清理不再适用的槽。
+- 单次 `add_done_callback` 仍受本次发送期限约束；同时注册成功闭包和绑定信号时，两条途径独立通知，命令终态共享同一 Message。
+- `forge.received` 用于非空原始字节日志；`forge.bind(spec).received` 用于解析后的业务消息。两者可以同时使用，详见[完整规则](docs/advanced/stream-events.md)。

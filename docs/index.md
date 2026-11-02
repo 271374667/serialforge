@@ -1,8 +1,12 @@
 # SerialForge
 
+> 基线 commit: `4573487`（2026-11-02）
+
 SerialForge 为 Qt 应用管理串口发现、命令发送和接收解析。每种设备用 DeviceModel 集中保存配置和声明，一个管理器每次连接一个设备。
 
 先读[快速开始](beginner/getting-started.md)，再看[扫描与连接](advanced/scan-connect.md)与[API 参考](api.md)。
+
+设备主动上报、流数据和需要长期处理的命令回复，可以用 `forge.bind(spec).received.connect(slot)` 取得完整的解析消息。同一声明可供多个实例共享，信号按各自连接实例隔离，详见[声明信号、流式与上报](advanced/stream-events.md)。原始日志仍使用 `forge.received`。
 
 无需硬件即可运行：
 
