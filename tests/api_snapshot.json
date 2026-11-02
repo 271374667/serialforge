@@ -41,6 +41,7 @@
     "ReadLoopConfig",
     "RuntimeConfig",
     "HandlerStats",
+    "BoundSpec",
     "CommandCall",
     "ScanCall",
     "ConnectCall",
@@ -103,6 +104,7 @@
         "add_device": "(self, model: 'DeviceModel | str | None' = None, /, *, name: 'str | None' = None, **fields: 'Any') -> 'DeviceModel'",
         "remove_device": "(self, name: 'str') -> 'None'",
         "devices": "(self) -> 'tuple[DeviceModel, ...]'",
+        "bind": "(self, spec: 'Spec[T]', /) -> 'BoundSpec[T]'",
         "scan_async": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'ScanCall'",
         "scan_sync": "(self, *, mode: 'ScanMode' = <ScanMode.ALL: 'all'>, port: 'str' = '', model: 'str | None' = None) -> 'list[DeviceInfo]'",
         "cancel_scan": "(self) -> 'None'",
@@ -1351,10 +1353,23 @@
         }
       ]
     },
+    "serialforge.advanced.BoundSpec": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, spec: 'Spec[T]', parent: 'QObject') -> 'None'"
+      },
+      "properties": {
+        "spec": "(self) -> 'Spec[T]'"
+      },
+      "signals": {
+        "received": "Signal(object)"
+      },
+      "attributes": {}
+    },
     "serialforge.advanced.CommandCall": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, request_id: 'str', spec: 'CommandSpec | None', route: 'SendRoute', *, context: 'Mapping[str, object]', timeout_s: 'float', deadline: 'float', dispatch: 'Callable[[Callable[[], None]], None]', cancel: 'Callable[[CommandTicket, CommandStatus], None]') -> 'None'",
+        "__init__": "(self, request_id: 'str', spec: 'CommandSpec | None', route: 'SendRoute', *, context: 'Mapping[str, object]', timeout_s: 'float', deadline: 'float', dispatch: 'Callable[[Callable[[], None]], None]', cancel: 'Callable[[CommandTicket, CommandStatus], None]', _prepare_notification: 'Callable[[Message[T]], Callable[[], None] | None] | None' = None) -> 'None'",
         "add_done_callback": "(self, callback: 'Callable[[Message[T]], None]', /) -> 'Self'",
         "result": "(self) -> 'Message[T]'",
         "terminal_result": "(self) -> 'Message[T]'",

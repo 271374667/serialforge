@@ -56,6 +56,8 @@ class CommandCall(CommandTicket, Generic[T]):
         deadline: float,
         dispatch: Callable[[Callable[[], None]], None],
         cancel: Callable[[CommandTicket, CommandStatus], None],
+        _prepare_notification: Callable[[Message[T]], Callable[[], None] | None]
+        | None = None,
     ) -> None:
         """Bind an invocation to a queued dispatcher and cancellation action."""
         super().__init__(request_id, spec, route)
@@ -64,6 +66,9 @@ class CommandCall(CommandTicket, Generic[T]):
         self.deadline: float = deadline
         self._dispatch = dispatch
         self._cancel_action = cancel
+        self._prepare_notification: (
+            Callable[[Message[T]], Callable[[], None] | None] | None
+        ) = _prepare_notification
         self._lock: threading.RLock = threading.RLock()
         self._result: Message[T] | None = None
         self._exception: Exception | None = None
@@ -124,6 +129,13 @@ class CommandCall(CommandTicket, Generic[T]):
         with self._lock:
             if self._result is not None:
                 return
+            # Snapshot existing subscriptions before done becomes observable;
+            # queue native signals only after the terminal result is retained.
+            notification = (
+                self._prepare_notification(message)
+                if message.ok and self._prepare_notification is not None
+                else None
+            )
             self._result = message
             if not message.ok:
                 self._exception = _ERRORS[message.status](message, result.cause)
@@ -132,6 +144,8 @@ class CommandCall(CommandTicket, Generic[T]):
                     self._timer.cancel()
             self._done_event.set()
         if message.ok:
+            if notification is not None:
+                self._dispatch(notification)
             self._dispatch(self._deliver)
 
     def _deliver(self) -> None:

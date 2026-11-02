@@ -32,6 +32,7 @@ from serialforge.enums import (
 from serialforge.errors import ConfigError
 
 if TYPE_CHECKING:
+    from serialforge.connection.bound_spec import BoundSpec
     from serialforge.connection.command_call import CommandCall
     from serialforge.connection.connect_call import ConnectCall
     from serialforge.connection.scan_call import ScanCall
@@ -430,6 +431,10 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     """Resolve advanced facade types lazily to avoid implementation cycles."""
+    if name == "BoundSpec":
+        from serialforge.connection.bound_spec import BoundSpec
+
+        return BoundSpec
     if name == "CommandCall":
         from serialforge.connection.command_call import CommandCall
 
@@ -458,6 +463,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ += [
+    "BoundSpec",
     "CommandCall",
     "ScanCall",
     "ConnectCall",

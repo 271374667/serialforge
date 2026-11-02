@@ -112,6 +112,9 @@ class CommandDispatcher(QObject):
             self._connected = connected
             self._reconnecting = reconnecting and not connected
             if not connected:
+                # Buffered push/stream frames belong to the ending transport.
+                # Clear them under the receive lock before any new session.
+                self._events.clear()
                 status = (
                     CommandStatus.CANCELLED
                     if user_initiated
@@ -412,6 +415,8 @@ class CommandDispatcher(QObject):
     def receive_frame(self, frame: bytes) -> None:
         """Associate a complete frame with an invocation or device event."""
         with self._lock:
+            if not self._connected:
+                return
             now = self._clock()
             for pending in tuple(self._inflight):
                 if (

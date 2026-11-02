@@ -411,6 +411,22 @@ def test_new_stream_frame_cannot_evict_existing_device_events() -> None:
     assert dispatcher.stats().dropped_events == 1
 
 
+def test_transport_loss_discards_buffered_and_late_frames() -> None:
+    """End buffered event ownership even when the clock is unchanged."""
+    dispatcher, registry, _, _, events, now = make_dispatcher()
+    alarm = EventSpec(r"ALARM (?P<value>.+)")
+    registry.register(alarm)
+    dispatcher.receive_frame(b"ALARM old")
+    dispatcher.set_connected(False, reconnecting=True)
+    dispatcher.receive_frame(b"ALARM after-close")
+    dispatcher.set_connected(True)
+    dispatcher.flush_events()
+    assert now == [0.0] and not events
+    dispatcher.receive_frame(b"ALARM new")
+    dispatcher.flush_events()
+    assert len(events) == 1 and events[0].data == {"value": "new"}
+
+
 def test_frequent_stream_preserves_other_streams_latest_event() -> None:
     """A busy stream replaces its own queued frames before another stream."""
     dispatcher, registry, _, _, events, _ = make_dispatcher(
