@@ -17,9 +17,15 @@ design note at the repository root.
 from __future__ import annotations
 
 import re
-import tomllib
+import sys
 from datetime import date
 from pathlib import Path
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # Python 3.10: dev-group fallback, never a runtime dependency.
+    # ty: ignore[unresolved-import] -- tomli is installed only on 3.10 dev envs.
+    import tomli as tomllib
 
 VERSION: str = "1.9.7"
 

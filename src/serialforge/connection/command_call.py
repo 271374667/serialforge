@@ -8,8 +8,9 @@ import inspect
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Generic, Self, TypeVar
+from typing import Generic, TypeVar
 
+from serialforge._compat import Self
 from serialforge.advanced import CommandTicket
 from serialforge.enums import CommandStatus, MessageCategory, SendRoute
 from serialforge.errors import (

@@ -15,4 +15,4 @@ uv run python examples/simple/first_command.py
 uv run python examples/advanced/multi_models.py
 ```
 
-支持 Windows 10/11 x64、Python 3.11+，仅使用已有 Qt 绑定的 QtCore。GUI 程序先创建自己的 Qt 应用；同步脚本可用 application="core" 显式托管应用实例。
+支持 Windows 10/11 x64、Python 3.10+，仅使用已有 Qt 绑定的 QtCore。GUI 程序先创建自己的 Qt 应用；同步脚本可用 application="core" 显式托管应用实例。

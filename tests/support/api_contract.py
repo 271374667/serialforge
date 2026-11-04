@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from types import ModuleType
-from typing import Any, get_overloads
+from typing import Any
+
+if sys.version_info >= (3, 11):
+    from typing import get_overloads
+else:
+
+    def get_overloads(func: object) -> tuple[Any, ...]:
+        """Return no overloads: 3.10 ``typing.overload`` keeps no registry."""
+        return ()
+
 
 import serialforge
 import serialforge.advanced as advanced

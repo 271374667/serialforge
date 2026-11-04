@@ -7,8 +7,8 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable
-from typing import Self
 
+from serialforge._compat import Self
 from serialforge.errors import CommandNotReadyError, _without_tracebacks
 from serialforge.models import DeviceInfo
 

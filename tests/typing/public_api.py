@@ -1,6 +1,11 @@
 """Static checks for inferred declarations, handles and unified messages."""
 
-from typing import assert_type
+import sys
+
+if sys.version_info >= (3, 11):
+    from typing import assert_type
+else:
+    from typing_extensions import assert_type
 
 from serialforge import DeviceModel, Message, ResponseMode, SerialForge, Spec
 from serialforge.advanced import (

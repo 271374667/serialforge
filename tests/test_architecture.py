@@ -39,6 +39,8 @@ def _python_files() -> list[Path]:
 def test_non_exempt_modules_have_their_single_entry_class() -> None:
     exempt = {
         "__init__.py",
+        # Version-gated shims: the only class is defined conditionally.
+        "_compat.py",
         "enums.py",
         "models.py",
         "errors.py",

@@ -449,8 +449,9 @@ def test_old_dispatcher_buffer_cannot_leak_across_reconnect(
     app().processEvents()
     assert not observed
     backend.transports[-1].inject(b"ALARM:new\r\n")
-    wait(lambda: bool(dispatcher._events), pump=False)
-    dispatcher.flush_events()
+    # ``flush_events`` above restarted the pump interval, so the new frame may
+    # be flushed by the worker before any polling loop sees ``_events`` fill.
+    # Observe the public delivery instead of racing that flush.
     wait(lambda: bool(observed))
     assert [message.data for message in observed] == [["ALARM:new"]]
 

@@ -223,7 +223,7 @@ uv run python examples/advanced/interactive.py      # 带命令行界面的交�
 - **只依赖 QtCore**：绝不导入 `QtWidgets` 或 `QtGui`。你用它写无界面的后台服务、控制台小工具，还是搭配庞大的桌面 UI，全凭你心意。
 - **导入无副作用**：`import serialforge` 不会擅自起线程、不会开串口、不会动文件系统，更不会弹窗。
 - **支持三套绑定**：PySide6、PyQt6、PyQt5 都可以。如果同时装了多个，设置环境变量 `$env:QT_API="pyside6"` 指定即可。
-- **环境要求**：Windows 10/11 x64，Python 3.11–3.14（64 位）。
+- **环境要求**：Windows 10/11 x64，Python 3.10–3.14（64 位）。
 - **软件测试不等于硬件验收**：仓库里的假后端能覆盖逻辑，但真机矩阵仍在排队，别拿 CI 绿了当插上就通。
 
 ---

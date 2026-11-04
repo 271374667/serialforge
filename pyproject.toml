@@ -9,7 +9,7 @@ description = "Qt Core serial communication toolkit for Windows"
 readme = "README.md"
 license = { text = "MIT" }
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "loguru>=0.7",
     "pyserial>=3.5",
@@ -17,6 +17,7 @@ dependencies = [
 classifiers = [
     "Operating System :: Microsoft :: Windows :: Windows 10",
     "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -42,6 +43,8 @@ dev = [
     "twine",
     "ty",
     "typing-extensions>=4.6",
+    # Only Python 3.10 lacks tomllib; the marker keeps tomli out of 3.11+ dev envs.
+    "tomli>=2.0.1; python_version < '3.11'",
 ]
 
 [tool.uv]
@@ -67,7 +70,7 @@ markers = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py310"
 line-length = 80
 exclude = [".agents", "temp", "outputs"]
 
@@ -78,7 +81,7 @@ select = ["E", "F", "I", "UP", "B", "TID252"]
 ban-relative-imports = "all"
 
 [tool.ty.environment]
-python-version = "3.11"
+python-version = "3.10"
 python-platform = "win32"
 
 [tool.ty.src]

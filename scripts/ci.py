@@ -10,14 +10,19 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from pathlib import Path
 from zipfile import ZipFile
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # Python 3.10: dev-group fallback, never a runtime dependency.
+    # ty: ignore[unresolved-import] -- tomli is installed only on 3.10 dev envs.
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "outputs" / "01_dist"
 TEMP_DIR = ROOT / "temp" / "0002_m7_ci"
-PYTHON_MATRIX = ("3.11", "3.12", "3.13", "3.14")
+PYTHON_MATRIX = ("3.10", "3.11", "3.12", "3.13", "3.14")
 BINDING_EXTRAS = {
     "pyside6": "PySide6-Essentials>=6.11.2",
     "pyqt6": "PyQt6>=6.11",
@@ -122,6 +127,11 @@ def copy_validation_inputs(destination: Path) -> None:
         shutil.copy2(ROOT / name, destination / name)
 
 
+def version_tuple(version: str) -> tuple[int, ...]:
+    """Parse the major and minor interpreter version used by the matrix."""
+    return tuple(int(part) for part in version.split(".")[:2])
+
+
 def smoke(wheel: Path, version: str, binding: str = "pyside6") -> None:
     """Install only the wheel and run external no-hardware acceptance inputs."""
     if not wheel.is_file():
@@ -158,15 +168,16 @@ def smoke(wheel: Path, version: str, binding: str = "pyside6") -> None:
             cwd=directory,
             env=env,
         )
+        test_requirements = ["pytest", "pytest-qt", "pytest-xdist>=3.8.0"]
+        if version_tuple(version) < (3, 11):
+            # Python 3.10 has no tomllib; only the release-tool tests read it.
+            test_requirements.append("tomli>=2.0.1")
+        test_command = [*prefix]
+        for requirement in test_requirements:
+            test_command.extend(["--with", requirement])
         run(
             [
-                *prefix,
-                "--with",
-                "pytest",
-                "--with",
-                "pytest-qt",
-                "--with",
-                "pytest-xdist>=3.8.0",
+                *test_command,
                 "python",
                 "-m",
                 "pytest",
@@ -257,7 +268,7 @@ def lowest() -> None:
             env=env,
         )
         run(
-            ["uv", "sync", "--python", "3.11", "--resolution", "lowest-direct"],
+            ["uv", "sync", "--python", "3.10", "--resolution", "lowest-direct"],
             cwd=directory,
             env=env,
         )
@@ -291,7 +302,11 @@ def parse_args() -> argparse.Namespace:
         help="Qt binding for wheel smoke",
     )
     parser.add_argument("--wheel", type=Path)
-    parser.add_argument("--python", default="3.11", help="smoke interpreter")
+    parser.add_argument(
+        "--python",
+        default="3.10",
+        help="smoke interpreter (minimum supported version by default)",
+    )
     return parser.parse_args()
 
 

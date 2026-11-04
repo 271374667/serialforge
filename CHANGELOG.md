@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布（支持 Python 3.10，2026-11-04）
+
+- `requires-python` 下调为 `>=3.10`，新增 Python 3.10 classifier；Ruff target-version 与 ty python-version 同步为 3.10。
+- 新增内部 `src/serialforge/_compat.py`：3.10 用标准库 `Enum` 复刻 `StrEnum` 语义，并以 `TypeVar` 兜底 `Self`；3.11+ 直接转发标准库对象。安装包运行时不引入 `typing_extensions`，静态检查在 3.10 下仍使用其 `Self`。
+- 开发脚本与发布测试在 3.10 下回退 `tomli`：dev group 用 `python_version < '3.11'` 环境标记声明，3.11+ 开发环境不会安装它；CI 矩阵扩为 3.10–3.14，默认 wheel 冒烟改用最低版本 3.10，最低依赖验证也改在 3.10 上执行。
+- 修复 `test_old_dispatcher_buffer_cannot_leak_across_reconnect` 与调度器周期 flush 的竞态：改为等待公开 `received` 交付，不再窥视内部队列；该用例在 3.10 上曾偶发失败。
+- 验证：Python 3.10.17 + PySide6-Essentials 6.11.2 全量连续两次 318 通过、6 跳过，Python 3.11 全量 318 通过、6 跳过；3.10 干净 wheel 环境（无 `typing_extensions`/`tomli`）导入与枚举行为正常；本次修改文件 Ruff、ty、pylint 通过。PyQt6/PyQt5、其余 Python 版本与真机矩阵未重跑。
+
 ## 1.9.7 - 2026-11-02
 
 - 待填写发布说明。
