@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "serialforge"
-version = "1.0.0"
-description = "Qt6 Core serial communication toolkit for Windows"
+version = "1.9.7"
+description = "Qt Core serial communication toolkit for Windows"
 readme = "README.md"
 license = { text = "MIT" }
 license-files = ["LICENSE"]

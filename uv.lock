@@ -1303,7 +1303,7 @@ wheels = [
 
 [[package]]
 name = "serialforge"
-version = "1.0.0"
+version = "1.9.7"
 source = { editable = "." }
 dependencies = [
     { name = "loguru" },

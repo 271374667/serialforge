@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.7 - 2026-11-02
+
+- 待填写发布说明。
+
 ## 未发布（Spec 直接信号，2026-11-02）
 
 - 改为 `spec.received.connect(slot)`，原生 Qt 信号直接交付完整 Message；删除 SerialForge.bind 和 advanced.BoundSpec。
@@ -7,6 +11,10 @@
 - 成功 SINGLE/MULTI 每次一次汇总，上报/STREAM 逐帧；保留失败/NO_REPLY/候选探测不通知及原回调期限规则。
 - 按来源连接保留会话资格，断开/重连清理旧未发射通知，不移除声明的槽连接；首次订阅才惰性创建 Qt 对象。
 - 同步 README、API、教程和可运行示例。
+
+## 1.1.0 - 2026-10-23
+
+- 待填写发布说明。
 
 ## 1.0.0 - 2026-10-19
 

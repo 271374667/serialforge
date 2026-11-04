@@ -5,12 +5,13 @@ Edit ``VERSION`` below, then run from the checkout root:
     uv run python scripts/change_version.py
 
 Updated automatically: ``pyproject.toml``, ``uv.lock``, the
-``PackageNotFoundError`` fallback in ``src/serialforge/__init__.py``, the
-version header of ``docs/api.md`` and a new ``CHANGELOG.md`` entry.
+``PackageNotFoundError`` fallback in ``src/serialforge/__init__.py`` and a new
+``CHANGELOG.md`` entry.
 
-Left alone on purpose: literal versions used as test data in ``tests/``,
-historical records under ``.agents/`` and the v10 design note at the
-repository root.
+Left alone on purpose: the ``基线 commit`` header of ``docs/**`` (maintained by
+the documentation sync step, not by a version bump), literal versions used as
+test data in ``tests/``, historical records under ``.agents/`` and the v10
+design note at the repository root.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import tomllib
 from datetime import date
 from pathlib import Path
 
-VERSION: str = "1.0.0"
+VERSION: str = "1.9.7"
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
@@ -96,15 +97,6 @@ def update_fallback_version() -> bool:
     )
 
 
-def update_api_doc() -> bool:
-    """Update the version header of the API reference."""
-    return replace_once(
-        ROOT / "docs" / "api.md",
-        r"(?m)^> 适用版本: \S+ \|",
-        f"> 适用版本: {VERSION} |",
-    )
-
-
 def update_changelog() -> bool:
     """Add a release heading unless one for this version already exists."""
     path = ROOT / "CHANGELOG.md"
@@ -136,20 +128,22 @@ def main() -> int:
         raise ValueError(f"VERSION 不是有效的版本号: {VERSION!r}")
     current = tomllib.loads(read(ROOT / "pyproject.toml"))["project"]["version"]
     if current == VERSION:
-        print(f"[change_version] 版本已经是 {VERSION}，无需修改")
-        return 0
-    print(f"[change_version] {current} -> {VERSION}")
+        print(f"[change_version] pyproject.toml 已是 {VERSION}，继续补齐其余位置")
+    else:
+        print(f"[change_version] {current} -> {VERSION}")
     steps = (
         ("pyproject.toml", update_pyproject),
         ("uv.lock", update_lock),
         ("src/serialforge/__init__.py", update_fallback_version),
-        ("docs/api.md", update_api_doc),
         ("CHANGELOG.md", update_changelog),
     )
     for name, step in steps:
         changed = step()
         print(f"  {'updated  ' if changed else 'unchanged'}  {name}")
-    print("  skipped    tests/、.agents/、根目录方案文档（历史记录与测试夹具）")
+    print(
+        "  skipped    docs/（基线 commit 由文档同步维护）、tests/、.agents/、"
+        "根目录方案文档（历史记录与测试夹具）"
+    )
     return 0
 
 
