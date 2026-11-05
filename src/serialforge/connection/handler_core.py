@@ -97,6 +97,7 @@ class HandlerCore(QObject):
     traffic_logged = Signal(object)
     raw_received = Signal(bytes)
     raw_sent = Signal(bytes)
+    frame_received = Signal(bytes)
     error_occurred = Signal(object)
 
     def __init__(
@@ -282,11 +283,13 @@ class HandlerCore(QObject):
         worker = self._worker
         port = worker.port if worker is not None else None
         self._traffic.record_rx(port or "-", frame)
+        self.frame_received.emit(frame)
         self._dispatcher.receive_frame(frame)
 
     def _framing_failed(self, error: FramingError) -> None:
         """Expose parser failures without silently killing the receive loop."""
         self._framing_errors += 1
+        self._dispatcher.fail_byte_frames(error)
         self._report_error(error)
 
     def _record_tx(

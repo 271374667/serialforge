@@ -31,6 +31,7 @@ from serialforge.enums import (
 )
 from serialforge.errors import ConfigError
 from serialforge.byte_framer import ByteFramer
+from serialforge.byte_request import ByteRequest
 
 if TYPE_CHECKING:
     from serialforge.connection.command_call import CommandCall
@@ -422,6 +423,7 @@ __all__ = [
     "FramingMode",
     "FramingConfig",
     "ByteFramer",
+    "ByteRequest",
     "Checksum",
     "CommandPriority",
     "CommandTicket",

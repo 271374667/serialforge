@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from serialforge.advanced import CommandTicket
-from serialforge.enums import CommandPriority, SendRoute
+from serialforge.byte_request import ByteRequest
+from serialforge.enums import CommandPriority, CompletionReason, SendRoute
 from serialforge.models import CommandSpec
 
 
@@ -33,6 +34,9 @@ class PendingCommand:
     values: list[Any] = field(default_factory=list)
     finished: bool = False
     accepted: bytes = b""
+    byte_request: ByteRequest[Any] | None = None
+    protocol_started_at: float | None = None
+    completion_due: CompletionReason | None = None
 
 
 __all__ = ["PendingCommand"]

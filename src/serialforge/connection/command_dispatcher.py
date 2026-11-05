@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Any
 
 from serialforge.advanced import CommandTicket, HandlerStats, RuntimeConfig
+from serialforge.byte_request import ByteRequest
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.pending_command import PendingCommand
 from serialforge.connection.response_parser import ResponseParser
@@ -27,7 +28,7 @@ from serialforge.enums import (
     SendRoute,
     TimeoutPolicy,
 )
-from serialforge.errors import CommandError, _without_tracebacks
+from serialforge.errors import CommandError, FramingError, RecoverableFramingError, _without_tracebacks
 from serialforge.models import (
     CommandResult,
     CommandSpec,
@@ -97,6 +98,7 @@ class CommandDispatcher(QObject):
         self._events: deque[DeviceEvent] = deque()
         self._last_event_emit_at: float = clock()
         self._dropped_events: int = 0
+        self._rejected_commands: int = 0
         # A lock keeps the snapshot and queue coherent across caller threads.
         self._lock: threading.RLock = threading.RLock()
 
@@ -183,7 +185,7 @@ class CommandDispatcher(QObject):
     # pylint: disable=too-many-branches
     def submit(
         self,
-        target: CommandSpec | str | bytes,
+        target: CommandSpec | str | bytes | ByteRequest[Any],
         *,
         priority: CommandPriority = CommandPriority.NORMAL,
         allow_raw_text: bool = True,
@@ -214,13 +216,13 @@ class CommandDispatcher(QObject):
             route = SendRoute.SPEC
             actual_params = params
             sent = self.render_request(spec, params)
-        elif isinstance(target, bytes):
+        elif isinstance(target, (bytes, ByteRequest)):
             if params:
                 raise CommandError("bytes cannot receive text params")
             spec = None
             route = SendRoute.RAW
             actual_params = {}
-            sent = target
+            sent = target.request if isinstance(target, ByteRequest) else target
         elif isinstance(target, str):
             if params:
                 raise CommandError("text command cannot also receive params")
@@ -258,6 +260,7 @@ class CommandDispatcher(QObject):
                 priority=priority,
                 sequence=self._sequence,
                 queued_at=now,
+                byte_request=target if isinstance(target, ByteRequest) else None,
             )
             if not self._connected and not (
                 self._reconnecting and self._runtime.queue_while_reconnecting
@@ -265,9 +268,9 @@ class CommandDispatcher(QObject):
                 self._finish(pending, CommandStatus.DISCONNECTED)
             elif (
                 self._streams
-                and spec is not None
+                and (isinstance(target, ByteRequest) or (spec is not None
                 and spec.mode is not ResponseMode.NO_REPLY
-                and spec.correlation is Correlation.EXCLUSIVE
+                and spec.correlation is Correlation.EXCLUSIVE))
             ):
                 self._finish(pending, CommandStatus.BUSY)
             elif len(self._queue) >= self._runtime.queue_limit:
@@ -344,17 +347,18 @@ class CommandDispatcher(QObject):
                 pending = self._queue[0]
                 spec = pending.spec
                 needs_reply = (
-                    spec is not None and spec.mode is not ResponseMode.NO_REPLY
+                    pending.byte_request is not None
+                    or (spec is not None and spec.mode is not ResponseMode.NO_REPLY)
                 )
                 if self._inflight and (
                     any(
-                        item.spec is not None
-                        and item.spec.correlation is Correlation.EXCLUSIVE
+                        item.byte_request is not None or (item.spec is not None
+                        and item.spec.correlation is Correlation.EXCLUSIVE)
                         for item in self._inflight
                     )
                     or (
                         needs_reply
-                        and spec.correlation is Correlation.EXCLUSIVE
+                        and (pending.byte_request is not None or (spec is not None and spec.correlation is Correlation.EXCLUSIVE))
                     )
                     or pending.route is SendRoute.RAW
                 ):
@@ -368,7 +372,7 @@ class CommandDispatcher(QObject):
                     self._writing_pending = None
             if (
                 needs_reply
-                and spec.correlation is Correlation.EXCLUSIVE
+                and (pending.byte_request is not None or (spec is not None and spec.correlation is Correlation.EXCLUSIVE))
                 and not pending.finished
             ):
                 return
@@ -389,6 +393,22 @@ class CommandDispatcher(QObject):
             return
         if pending.ticket.cancelled:
             self._finish(pending, CommandStatus.CANCELLED)
+            return
+        request = pending.byte_request
+        if request is not None:
+            if pending.started_at is None:
+                if request.queue_timeout_s is not None and now - pending.queued_at >= request.queue_timeout_s:
+                    self.timeout(pending, now, CompletionReason.DEADLINE)
+                return
+            if pending.protocol_started_at is None:
+                return
+            if now - pending.protocol_started_at >= request.response_timeout_s:
+                self.timeout(pending, now, CompletionReason.TOTAL_TIMEOUT)
+            elif request.silence_s is not None and pending.last_frame_at is not None and now - pending.last_frame_at >= request.silence_s:
+                if request.count is not None or request.until is not None:
+                    self.timeout(pending, now, CompletionReason.IDLE_TIMEOUT)
+                else:
+                    self._finish(pending, CommandStatus.OK, reason=CompletionReason.IDLE)
             return
         if pending.started_at is None or pending.spec is None:
             return
@@ -427,12 +447,15 @@ class CommandDispatcher(QObject):
             now = self._clock()
             for pending in tuple(self._inflight):
                 if (
-                    pending.spec is not None
-                    and pending.spec.completion is not MultiCompletion.LEGACY
+                    pending.byte_request is not None or (pending.spec is not None
+                    and pending.spec.completion is not MultiCompletion.LEGACY)
                 ):
                     self._check_pending_expiry(pending, now)
             if now < self._drain_until:
                 return
+            for pending in tuple(self._inflight):
+                if pending.byte_request is not None and self.receive_bytes(pending, frame, now):
+                    return
             text = frame.decode(self._profile.encoding, errors="replace")
             if self._profile.echo and any(
                 frame
@@ -444,6 +467,8 @@ class CommandDispatcher(QObject):
                 return
             for pending in tuple(self._inflight):
                 spec = pending.spec
+                if pending.byte_request is not None:
+                    continue
                 assert spec is not None
                 if bool(spec.error_pattern) and re.fullmatch(
                     spec.error_pattern, text
@@ -555,6 +580,8 @@ class CommandDispatcher(QObject):
                     return
             for pending in tuple(self._inflight):
                 spec = pending.spec
+                if pending.byte_request is not None:
+                    continue
                 assert spec is not None
                 if spec.mode is ResponseMode.MULTI and spec.pattern is None:
                     pending.raw_frames.append(frame)
@@ -591,7 +618,45 @@ class CommandDispatcher(QObject):
             poll_interval_s=latency.poll_interval_s,
             rto_s=self._auto_rto,
             dropped_events=self._dropped_events,
+            rejected_commands=self._rejected_commands,
         )
+
+    def receive_bytes(self, pending: PendingCommand, frame: bytes, now: float) -> bool:
+        """Match and parse a bytes transaction before any text decoding."""
+        request = pending.byte_request
+        assert request is not None
+        try:
+            if not request.accept(frame):
+                return False
+            pending.raw_frames.append(frame)
+            if len(pending.raw_frames) > request.max_frames or sum(max(1, len(item)) for item in pending.raw_frames) > request.max_response_bytes:
+                raise CommandError("byte response collection exceeded its limit")
+            value = request.parser(frame) if request.parser is not None else frame
+            pending.values.append(value)
+            pending.last_frame_at = now
+            if pending.first_frame_at is None:
+                pending.first_frame_at = now
+            reason = (CompletionReason.COUNT if request.count is not None and len(pending.values) >= request.count
+                      else CompletionReason.UNTIL if request.until is not None and request.until(tuple(pending.raw_frames)) else None)
+            if reason is not None:
+                pending.completion_due = reason
+                if pending.protocol_started_at is not None:
+                    self._finish(pending, CommandStatus.OK, reason=reason)
+            return True
+        except Exception as exc:
+            if not pending.raw_frames or pending.raw_frames[-1] is not frame:
+                pending.raw_frames.append(frame)
+            self._finish(pending, CommandStatus.PARSE_ERROR, error_message=str(exc), cause=exc)
+            return True
+
+    def fail_byte_frames(self, error: FramingError) -> None:
+        """Fail active byte calls while preserving a recoverable raw fragment."""
+        with self._lock:
+            for pending in tuple(self._inflight):
+                if pending.byte_request is not None:
+                    if isinstance(error, RecoverableFramingError) and error.raw_data:
+                        pending.raw_frames.append(error.raw_data)
+                    self._finish(pending, CommandStatus.PARSE_ERROR, error_message=str(error), cause=error)
 
     def parse_command(
         self, spec: CommandSpec, frame: bytes, pending: PendingCommand
@@ -636,6 +701,8 @@ class CommandDispatcher(QObject):
                 return
             pending.started_at = now
             spec = pending.spec
+            if pending.byte_request is not None:
+                self._inflight.append(pending)
             if spec is not None:
                 if spec.timeout_s is TimeoutPolicy.AUTO:
                     pending.timeout_s = self._auto_rto
@@ -683,9 +750,12 @@ class CommandDispatcher(QObject):
                 return
             self._last_write_at = now
             self.tx_written.emit(pending.sent, pending.route, spec)
+            pending.protocol_started_at = self._clock()
             if pending.ticket.cancelled:
                 self._finish(pending, CommandStatus.CANCELLED)
-            elif spec is None or spec.mode is ResponseMode.NO_REPLY:
+            elif pending.completion_due is not None:
+                self._finish(pending, CommandStatus.OK, reason=pending.completion_due)
+            elif pending.byte_request is None and (spec is None or spec.mode is ResponseMode.NO_REPLY):
                 self._finish(
                     pending,
                     CommandStatus.OK,
@@ -718,8 +788,8 @@ class CommandDispatcher(QObject):
         if spec is not None and spec.timeout_s is TimeoutPolicy.AUTO:
             self._auto_rto = min(self._runtime.rto_max_s, self._auto_rto * 2)
         if (
-            spec is not None
-            and spec.correlation is Correlation.EXCLUSIVE
+            (pending.byte_request is not None or (spec is not None
+            and spec.correlation is Correlation.EXCLUSIVE))
             and pending.started_at is not None
         ):
             self._drain_until = now + self._runtime.post_timeout_drain_s
@@ -737,6 +807,10 @@ class CommandDispatcher(QObject):
         """Publish exactly one terminal result for an accepted ticket."""
         if pending.finished:
             return
+        if status is CommandStatus.BUSY:
+            self._rejected_commands += 1
+        if status in (CommandStatus.CANCELLED, CommandStatus.PARSE_ERROR) and pending.byte_request is not None and pending.started_at is not None:
+            self._drain_until = self._clock() + self._runtime.post_timeout_drain_s
         if (
             status is CommandStatus.OK
             and self._clock() >= pending.ticket.deadline
@@ -744,8 +818,8 @@ class CommandDispatcher(QObject):
             status = CommandStatus.TIMEOUT
             reason = CompletionReason.DEADLINE
             if (
-                pending.spec is not None
-                and pending.spec.correlation is Correlation.EXCLUSIVE
+                pending.byte_request is not None or (pending.spec is not None
+                and pending.spec.correlation is Correlation.EXCLUSIVE)
             ):
                 self._drain_until = (
                     self._clock() + self._runtime.post_timeout_drain_s
@@ -774,8 +848,8 @@ class CommandDispatcher(QObject):
         data: Any = None
         if pending.values:
             if (
-                pending.spec is not None
-                and pending.spec.mode is ResponseMode.MULTI
+                pending.byte_request is not None or (pending.spec is not None
+                and pending.spec.mode is ResponseMode.MULTI)
             ):
                 data = list(pending.values)
             else:
@@ -806,14 +880,14 @@ class CommandDispatcher(QObject):
                 )
                 or (
                     reason is CompletionReason.IDLE
-                    and pending.spec is not None
+                    and (pending.byte_request is not None or (pending.spec is not None
                     and (
                         pending.spec.completion is MultiCompletion.IDLE
                         or (
                             pending.spec.count is None
                             and pending.spec.until is None
                         )
-                    )
+                    )))
                 )
             ),
         )

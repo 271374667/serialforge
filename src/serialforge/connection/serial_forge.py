@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
 from serialforge.advanced import (
+    ByteRequest,
     CommandPriority,
     CommandTicket,
     FramingConfig,
@@ -98,6 +99,7 @@ class SerialForge(QObject):
 
     received = Signal(object)
     raw_sent = Signal(bytes)
+    frames_received = Signal(object)
     connection_state_changed = Signal(object)
     _dispatch_requested = Signal(object)
 
@@ -162,6 +164,10 @@ class SerialForge(QObject):
         )
         self._errors: deque[Exception] = deque()
         self._dropped_errors: int = 0
+        self._frames: deque[bytes] = deque()
+        self._frames_pending: bool = False
+        self._frame_generation: int = 0
+        self._dropped_frames: int = 0
         self._dispatch_requested.connect(
             self._run_dispatch, Qt.ConnectionType.QueuedConnection
         )
@@ -324,7 +330,35 @@ class SerialForge(QObject):
         with self._lock:
             if state is not ConnectionState.CONNECTED:
                 self._receive_splitters.clear()
+                self._frames.clear()
+                self._frame_generation += 1
+                self._frames_pending = False
         self._dispatch(lambda: self.connection_state_changed.emit(state))
+
+    def _on_frame(self, frame: bytes) -> None:
+        """Queue bounded complete-frame observation independently of routing."""
+        with self._lock:
+            limit = self._profile.runtime.event_queue_high_water if self._profile is not None else self._runtime.event_queue_high_water
+            if len(self._frames) >= limit:
+                self._frames.popleft()
+                self._dropped_frames += 1
+            self._frames.append(frame)
+            if self._frames_pending:
+                return
+            self._frames_pending = True
+            generation = self._frame_generation
+        self._dispatch(lambda: self._deliver_frames(generation))
+
+    def _deliver_frames(self, generation: int) -> None:
+        """Deliver each retained bytes frame once on the Qt main thread."""
+        with self._lock:
+            if generation != self._frame_generation:
+                return
+            frames = tuple(self._frames)
+            self._frames.clear()
+            self._frames_pending = False
+        if frames:
+            self.frames_received.emit(frames)
 
     def _on_raw_sent(self, data: bytes) -> None:
         """Queue bytes actually accepted by the backend."""
@@ -461,6 +495,7 @@ class SerialForge(QObject):
             core.event_received.connect(self._on_event, direct)
             core.raw_received.connect(self._on_raw_receive, direct)
             core.raw_sent.connect(self._on_raw_sent, direct)
+            core.frame_received.connect(self._on_frame, direct)
             core.error_occurred.connect(self._on_error, direct)
             core._dispatcher.response_frame.connect(self._on_response, direct)
             core.connection_state_changed.connect(
@@ -924,6 +959,14 @@ class SerialForge(QObject):
 
     @overload
     def send_async(
+        self, target: ByteRequest[T], /, *, timeout_s: float = 3.0,
+        priority: CommandPriority = CommandPriority.NORMAL,
+        params: Mapping[str, object] = _EMPTY,
+        context: Mapping[str, object] = _EMPTY,
+    ) -> CommandCall[T]: ...
+
+    @overload
+    def send_async(
         self,
         target: Spec[T],
         /,
@@ -937,7 +980,7 @@ class SerialForge(QObject):
     @overload
     def send_async(
         self,
-        target: CommandSpec | str | bytes,
+        target: CommandSpec | str | bytes | ByteRequest[Any],
         /,
         *,
         timeout_s: float = 3.0,
@@ -948,7 +991,7 @@ class SerialForge(QObject):
 
     def send_async(
         self,
-        target: CommandSpec | str | bytes,
+        target: CommandSpec | str | bytes | ByteRequest[Any],
         /,
         *,
         timeout_s: float = 3.0,
@@ -1017,6 +1060,14 @@ class SerialForge(QObject):
 
     @overload
     def send_sync(
+        self, target: ByteRequest[T], /, *, wait_timeout_s: float = 3.0,
+        priority: CommandPriority = CommandPriority.NORMAL,
+        params: Mapping[str, object] = _EMPTY,
+        context: Mapping[str, object] = _EMPTY,
+    ) -> Message[T]: ...
+
+    @overload
+    def send_sync(
         self,
         target: Spec[T],
         /,
@@ -1030,7 +1081,7 @@ class SerialForge(QObject):
     @overload
     def send_sync(
         self,
-        target: CommandSpec | str | bytes,
+        target: CommandSpec | str | bytes | ByteRequest[Any],
         /,
         *,
         wait_timeout_s: float = 3.0,
@@ -1041,7 +1092,7 @@ class SerialForge(QObject):
 
     def send_sync(
         self,
-        target: CommandSpec | str | bytes,
+        target: CommandSpec | str | bytes | ByteRequest[Any],
         /,
         *,
         wait_timeout_s: float = 3.0,
@@ -1091,7 +1142,7 @@ class SerialForge(QObject):
     def stats(self) -> HandlerStats:
         """Return immutable transport and dropped-background-error counters."""
         stats = self._core.stats() if self._core else HandlerStats()
-        return replace(stats, dropped_background_errors=self._dropped_errors)
+        return replace(stats, dropped_background_errors=self._dropped_errors, dropped_frames=self._dropped_frames)
 
     def check_errors(self) -> None:
         """Pop and raise the oldest unowned background error, if any."""

@@ -33,6 +33,7 @@
     "FramingMode",
     "FramingConfig",
     "ByteFramer",
+    "ByteRequest",
     "Checksum",
     "CommandPriority",
     "CommandTicket",
@@ -92,12 +93,14 @@
           "(self, /, *, name: 'str', **fields: 'Any') -> 'DeviceModel'"
         ],
         "send_async": [
+          "(self, target: 'ByteRequest[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]'",
           "(self, target: 'Spec[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]'",
-          "(self, target: 'CommandSpec | str | bytes', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'"
+          "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'"
         ],
         "send_sync": [
+          "(self, target: 'ByteRequest[T]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[T]'",
           "(self, target: 'Spec[T]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[T]'",
-          "(self, target: 'CommandSpec | str | bytes', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'"
+          "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'"
         ]
       },
       "methods": {
@@ -112,8 +115,8 @@
         "connect_sync": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'None'",
         "connect_async": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'ConnectCall'",
         "disconnect": "(self) -> 'None'",
-        "send_async": "(self, target: 'CommandSpec | str | bytes', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
-        "send_sync": "(self, target: 'CommandSpec | str | bytes', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
+        "send_async": "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
+        "send_sync": "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
         "set_log_config": "(self, config: 'LogConfig') -> 'None'",
         "stats": "(self) -> 'HandlerStats'",
         "check_errors": "(self) -> 'None'"
@@ -125,6 +128,7 @@
       "signals": {
         "received": "Signal(object)",
         "raw_sent": "Signal(bytes)",
+        "frames_received": "Signal(object)",
         "connection_state_changed": "Signal(object)"
       },
       "attributes": {}
@@ -1087,6 +1091,66 @@
       "properties": {},
       "signals": {},
       "attributes": {}
+    },
+    "serialforge.advanced.ByteRequest": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, request: 'bytes', accept: 'Callable[[bytes], bool]', parser: 'Callable[[bytes], T] | None' = None, response_timeout_s: 'float' = 4.0, silence_s: 'float | None' = 0.3, count: 'int | None' = None, until: 'Callable[[tuple[bytes, ...]], bool] | None' = None, queue_timeout_s: 'float | None' = None, max_frames: 'int' = 256, max_response_bytes: 'int' = 262144) -> None"
+      },
+      "properties": {},
+      "signals": {},
+      "fields": [
+        {
+          "name": "request",
+          "type": "bytes",
+          "kw_only": false
+        },
+        {
+          "name": "accept",
+          "type": "Callable[[bytes], bool]",
+          "kw_only": false
+        },
+        {
+          "name": "parser",
+          "type": "Callable[[bytes], T] | None",
+          "kw_only": false
+        },
+        {
+          "name": "response_timeout_s",
+          "type": "float",
+          "kw_only": false
+        },
+        {
+          "name": "silence_s",
+          "type": "float | None",
+          "kw_only": false
+        },
+        {
+          "name": "count",
+          "type": "int | None",
+          "kw_only": false
+        },
+        {
+          "name": "until",
+          "type": "Callable[[tuple[bytes, ...]], bool] | None",
+          "kw_only": false
+        },
+        {
+          "name": "queue_timeout_s",
+          "type": "float | None",
+          "kw_only": false
+        },
+        {
+          "name": "max_frames",
+          "type": "int",
+          "kw_only": false
+        },
+        {
+          "name": "max_response_bytes",
+          "type": "int",
+          "kw_only": false
+        }
+      ]
     },
     "serialforge.advanced.Checksum": {
       "members": {
