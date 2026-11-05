@@ -29,10 +29,12 @@ class FrameSplitter:
         self._buffer = bytearray()
         self._last_byte_at = None
         self._clock: Callable[[], float] = clock
-        self._plugin: ByteFramer | None = (
-            self._config.factory(self._config)
-            if self._config.factory is not None else None
-        )
+        self._plugin: ByteFramer | None = None
+        if self._config.factory is not None:
+            try:
+                self._plugin = self._config.factory(self._config)
+            except Exception as exc:
+                raise FramingError(f"framer factory failed: {exc}") from exc
 
     def reset(self) -> None:
         """Discard all state before reusing a splitter at a boundary."""

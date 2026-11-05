@@ -93,14 +93,37 @@ class CommandDispatcher(QObject):
         self._last_write_at: float | None = None
         self._drain_until: float = 0.0
         self._clear_input: Callable[[], None] | None = None
+        self._interrupt_write: Callable[[], None] | None = None
         self._latency: LatencyTracker = LatencyTracker()
         self._auto_rto: float = 1.0
         self._events: deque[DeviceEvent] = deque()
         self._last_event_emit_at: float = clock()
         self._dropped_events: int = 0
         self._rejected_commands: int = 0
+        self._closing: bool = False
+        self._cleanup_mode: bool = False
+        self._ready: bool = True
         # A lock keeps the snapshot and queue coherent across caller threads.
         self._lock: threading.RLock = threading.RLock()
+
+    def begin_close(self) -> None:
+        """Reject business and finish every accepted normal invocation."""
+        with self._lock:
+            self._closing = True
+            self.set_connected(False, user_initiated=True)
+
+    def begin_cleanup(self) -> None:
+        """Permit only the owner's bounded cleanup batch on the same queue."""
+        with self._lock:
+            self._cleanup_mode = True
+            self._connected = True
+            self._drain_until = 0
+            self._ready = True
+
+    def set_ready(self, ready: bool) -> None:
+        """Reserve the queue for initialization until identity is verified."""
+        with self._lock:
+            self._ready = ready
 
     def set_connected(
         self,
@@ -152,18 +175,25 @@ class CommandDispatcher(QObject):
         """Provide the transport's input-buffer drain action."""
         self._clear_input = clear_input
 
+    def set_interrupt_write(self, interrupt: Callable[[], None]) -> None:
+        """Provide cancellation of an already submitted driver write."""
+        self._interrupt_write = interrupt
+
     def cancel_ticket(
         self,
         ticket: CommandTicket,
         status: CommandStatus = CommandStatus.CANCELLED,
     ) -> None:
         """Finish one accepted ticket immediately and at most once."""
+        interrupt: Callable[[], None] | None = None
         with self._lock:
             active = self._queue + self._inflight + self._streams
             if self._writing_pending is not None:
                 active.append(self._writing_pending)
             for pending in active:
                 if pending.ticket is ticket:
+                    if self._writing_pending is pending:
+                        interrupt = self._interrupt_write
                     if (
                         status is CommandStatus.TIMEOUT
                         and pending.started_at is not None
@@ -179,7 +209,9 @@ class CommandDispatcher(QObject):
                             if status is CommandStatus.TIMEOUT
                             else CompletionReason.NONE,
                         )
-                    return
+                    break
+        if interrupt is not None:
+            interrupt()
 
     # Validation must distinguish spec, matched text, and raw text paths.
     # pylint: disable=too-many-branches
@@ -195,6 +227,8 @@ class CommandDispatcher(QObject):
         | None = None,
         _params: Mapping[str, object] | None = None,
         _context: Mapping[str, object] = MappingProxyType({}),
+        _cleanup: bool = False,
+        _internal: bool = False,
         **params: object,
     ) -> CommandTicket:
         """Validate and enqueue a command without performing an I/O write.
@@ -261,8 +295,11 @@ class CommandDispatcher(QObject):
                 sequence=self._sequence,
                 queued_at=now,
                 byte_request=target if isinstance(target, ByteRequest) else None,
+                internal=_internal,
             )
-            if not self._connected and not (
+            if self._closing and not (_cleanup and self._cleanup_mode):
+                self._finish(pending, CommandStatus.CANCELLED)
+            elif not self._connected and not (
                 self._reconnecting and self._runtime.queue_while_reconnecting
             ):
                 self._finish(pending, CommandStatus.DISCONNECTED)
@@ -344,7 +381,9 @@ class CommandDispatcher(QObject):
                     < self._runtime.min_command_interval_s
                 ):
                     return
-                pending = self._queue[0]
+                pending = next((item for item in self._queue if self._ready or item.internal), None)
+                if pending is None:
+                    return
                 spec = pending.spec
                 needs_reply = (
                     pending.byte_request is not None
@@ -363,7 +402,7 @@ class CommandDispatcher(QObject):
                     or pending.route is SendRoute.RAW
                 ):
                     return
-                self._queue.pop(0)
+                self._queue.remove(pending)
                 self._writing_pending = pending
             try:
                 self.start(pending, now)

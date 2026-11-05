@@ -19,6 +19,8 @@ from typing import Any, Literal, TypeVar, overload
 
 from serialforge.advanced import (
     ByteRequest,
+    ClosePlan,
+    CloseReport,
     CommandPriority,
     CommandTicket,
     FramingConfig,
@@ -26,6 +28,7 @@ from serialforge.advanced import (
     RuntimeConfig,
 )
 from serialforge.connection.command_call import CommandCall
+from serialforge.connection.close_coordinator import CloseCoordinator
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connect_call import ConnectCall
 from serialforge.connection.device_model import DeviceModel
@@ -168,6 +171,9 @@ class SerialForge(QObject):
         self._frames_pending: bool = False
         self._frame_generation: int = 0
         self._dropped_frames: int = 0
+        self._closing: bool = False
+        self._close_coordinator: CloseCoordinator | None = None
+        self._probe_resources: list[threading.Event] = []
         self._dispatch_requested.connect(
             self._run_dispatch, Qt.ConnectionType.QueuedConnection
         )
@@ -286,6 +292,12 @@ class SerialForge(QObject):
                 terminator=profile.terminator.encode(profile.encoding)
             )
 
+    def _track_probe_resource(self, released: threading.Event) -> None:
+        """Keep late probe leases visible to bounded close orchestration."""
+        with self._lock:
+            self._probe_resources = [event for event in self._probe_resources if not event.is_set()]
+            self._probe_resources.append(released)
+
     def _on_raw_receive(self, data: bytes) -> None:
         """Join LINE reads before delivery, retaining the receive terminator.
 
@@ -338,6 +350,8 @@ class SerialForge(QObject):
     def _on_frame(self, frame: bytes) -> None:
         """Queue bounded complete-frame observation independently of routing."""
         with self._lock:
+            if self._closing:
+                return
             limit = self._profile.runtime.event_queue_high_water if self._profile is not None else self._runtime.event_queue_high_water
             if len(self._frames) >= limit:
                 self._frames.popleft()
@@ -474,6 +488,9 @@ class SerialForge(QObject):
 
     def _activate_model(self, model: DeviceModel) -> None:
         """Install this model's registry, profile and initialization."""
+        previous = self._core
+        if previous is not None:
+            previous.disconnect()
         with self._lock:
             model._seal()
             profile = model.profile
@@ -503,7 +520,6 @@ class SerialForge(QObject):
                 direct,
             )
             if self._core is not None:
-                self._core.disconnect()
                 app = QCoreApplication.instance()
                 assert app is not None
                 app.aboutToQuit.disconnect(self._core.disconnect)
@@ -624,6 +640,7 @@ class SerialForge(QObject):
         """Run one blocking scan after reserving the facade lifecycle."""
         async_worker = threading.current_thread() is self._async_thread
         with self._lock:
+            self._prepare_reopen()
             if (
                 self._scanning
                 or self._connecting
@@ -681,6 +698,7 @@ class SerialForge(QObject):
             finder._raw_received = self._on_raw_receive
             finder._profile_started = self._on_probe_profile
             finder._raw_sent = self._on_raw_sent
+            finder._resource_started = self._track_probe_resource
             self._finder = finder
             self._receive_splitters.clear()
             self._scan_done.clear()
@@ -839,6 +857,7 @@ class SerialForge(QObject):
         # pylint: disable=too-many-branches
         async_worker = threading.current_thread() is self._async_connect_thread
         with self._lock:
+            self._prepare_reopen()
             models = self._select_models(model)
             if target is not None and model is not None:
                 raise ConfigError("model and target are mutually exclusive")
@@ -957,6 +976,53 @@ class SerialForge(QObject):
             raise ConfigError("connect a device model before this operation")
         return self._core
 
+    def _prepare_reopen(self) -> None:
+        """Permit explicit new sessions only after verified resource release."""
+        coordinator = self._close_coordinator
+        if coordinator is not None:
+            if not coordinator.call.done or not coordinator.call.terminal_result().data[0].released:
+                raise ConfigError("close has not confirmed resource release")
+            self._close_coordinator = None
+            self._closing = False
+
+    def close_async(self, plan: ClosePlan | None = None) -> CommandCall[CloseReport]:
+        """Refuse new work immediately and close in the background.
+
+        Cleanup runs on the existing I/O worker after cancelling business.
+        Repeated calls share a pending/successfully released close. Poll done
+        and result/terminal_result for failures and expired success callbacks.
+        """
+        plan = plan or ClosePlan()
+        if not isinstance(plan, ClosePlan):
+            raise ConfigError("plan must be ClosePlan")
+        with self._lock:
+            previous = self._close_coordinator
+            if previous is not None and (not previous.call.done or previous.call.terminal_result().data[0].released):
+                return previous.call
+            self._closing = True
+            self._connect_cancel.set()
+            self._frames.clear()
+            self._frame_generation += 1
+            self._frames_pending = False
+            self._spec_notifications.invalidate()
+            calls = tuple(self._callback_calls)
+            core = self._core
+            coordinator = CloseCoordinator(self, plan)
+            self._close_coordinator = coordinator
+        if core is not None:
+            core._dispatcher.begin_close()
+        for call in calls:
+            call.cancel()
+        self.cancel_scan()
+        coordinator.start()
+        return coordinator.call
+
+    def close_sync(self, plan: ClosePlan | None = None) -> Message[CloseReport]:
+        """Wait for bounded shutdown; GUI applications should use close_async."""
+        call = self.close_async(plan)
+        call._done_event.wait(max(0.0, call.deadline - time.monotonic()) + 0.05)
+        return call.result()
+
     @overload
     def send_async(
         self, target: ByteRequest[T], /, *, timeout_s: float = 3.0,
@@ -1020,6 +1086,8 @@ class SerialForge(QObject):
         deadline = time.monotonic() + timeout_s
         snapshot = _freeze_context(context)
         with self._lock:
+            if self._closing:
+                raise CommandError("serial session is closing; connect again before sending")
             core = self._require_core()
             self._submitting += 1
 

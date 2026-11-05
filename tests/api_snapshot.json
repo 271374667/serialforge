@@ -34,6 +34,9 @@
     "FramingConfig",
     "ByteFramer",
     "ByteRequest",
+    "RecoveryPolicy",
+    "ClosePlan",
+    "CloseReport",
     "Checksum",
     "CommandPriority",
     "CommandTicket",
@@ -115,6 +118,8 @@
         "connect_sync": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'None'",
         "connect_async": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'ConnectCall'",
         "disconnect": "(self) -> 'None'",
+        "close_async": "(self, plan: 'ClosePlan | None' = None) -> 'CommandCall[CloseReport]'",
+        "close_sync": "(self, plan: 'ClosePlan | None' = None) -> 'Message[CloseReport]'",
         "send_async": "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
         "send_sync": "(self, target: 'CommandSpec | str | bytes | ByteRequest[Any]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
         "set_log_config": "(self, config: 'LogConfig') -> 'None'",
@@ -1152,6 +1157,96 @@
         }
       ]
     },
+    "serialforge.advanced.RecoveryPolicy": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, enabled: 'bool' = True, mode: \"Literal['original_port', 'identity']\" = 'identity', total_timeout_s: 'float | None' = None, max_attempts: 'int | None' = None, verify_identity: 'bool' = True, run_init: 'bool' = True) -> None"
+      },
+      "properties": {},
+      "signals": {},
+      "fields": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "kw_only": false
+        },
+        {
+          "name": "mode",
+          "type": "Literal['original_port', 'identity']",
+          "kw_only": false
+        },
+        {
+          "name": "total_timeout_s",
+          "type": "float | None",
+          "kw_only": false
+        },
+        {
+          "name": "max_attempts",
+          "type": "int | None",
+          "kw_only": false
+        },
+        {
+          "name": "verify_identity",
+          "type": "bool",
+          "kw_only": false
+        },
+        {
+          "name": "run_init",
+          "type": "bool",
+          "kw_only": false
+        }
+      ]
+    },
+    "serialforge.advanced.ClosePlan": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, cleanup: 'tuple[bytes | ByteRequest[Any], ...]' = (), timeout_s: 'float' = 5.0, cleanup_timeout_s: 'float' = 1.0) -> None"
+      },
+      "properties": {},
+      "signals": {},
+      "fields": [
+        {
+          "name": "cleanup",
+          "type": "tuple[bytes | ByteRequest[Any], ...]",
+          "kw_only": false
+        },
+        {
+          "name": "timeout_s",
+          "type": "float",
+          "kw_only": false
+        },
+        {
+          "name": "cleanup_timeout_s",
+          "type": "float",
+          "kw_only": false
+        }
+      ]
+    },
+    "serialforge.advanced.CloseReport": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, released: 'bool', cleanup_results: 'tuple[Message[Any], ...]' = (), error_message: 'str' = '') -> None"
+      },
+      "properties": {},
+      "signals": {},
+      "fields": [
+        {
+          "name": "released",
+          "type": "bool",
+          "kw_only": false
+        },
+        {
+          "name": "cleanup_results",
+          "type": "tuple[Message[Any], ...]",
+          "kw_only": false
+        },
+        {
+          "name": "error_message",
+          "type": "str",
+          "kw_only": false
+        }
+      ]
+    },
     "serialforge.advanced.Checksum": {
       "members": {
         "NONE": "none",
@@ -1278,7 +1373,7 @@
     "serialforge.advanced.RuntimeConfig": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, min_command_interval_s: 'float' = 0.0, queue_limit: 'int' = 256, post_timeout_drain_s: 'float' = 0.2, rto_min_s: 'float' = 0.05, rto_max_s: 'float' = 5.0, stream_emit_interval_ms: 'int' = 50, event_queue_high_water: 'int' = 1000, traffic_ring_size: 'int' = 1000, hex_truncate_bytes: 'int' = 64, resend_idempotent: 'bool' = False, queue_while_reconnecting: 'bool' = False, reconnect_initial_s: 'float' = 0.5, reconnect_max_s: 'float' = 10.0, reconnect_max_attempts: 'int | None' = None, reprobe_on_reconnect: 'bool' = True, hotplug_poll_s: 'float' = 1.5, probe_pool_size: 'int' = 4, probe_total_timeout_s: 'float' = 30.0, probe_model_timeout_s: 'float' = 2.0, probe_open_timeout_s: 'float' = 1.0, probe_activity_window_s: 'float' = 0.3) -> None"
+        "__init__": "(self, min_command_interval_s: 'float' = 0.0, queue_limit: 'int' = 256, post_timeout_drain_s: 'float' = 0.2, rto_min_s: 'float' = 0.05, rto_max_s: 'float' = 5.0, stream_emit_interval_ms: 'int' = 50, event_queue_high_water: 'int' = 1000, traffic_ring_size: 'int' = 1000, hex_truncate_bytes: 'int' = 64, resend_idempotent: 'bool' = False, queue_while_reconnecting: 'bool' = False, reconnect_initial_s: 'float' = 0.5, reconnect_max_s: 'float' = 10.0, reconnect_max_attempts: 'int | None' = None, reprobe_on_reconnect: 'bool' = True, hotplug_poll_s: 'float' = 1.5, probe_pool_size: 'int' = 4, probe_total_timeout_s: 'float' = 30.0, probe_model_timeout_s: 'float' = 2.0, probe_open_timeout_s: 'float' = 1.0, probe_activity_window_s: 'float' = 0.3, recovery: 'RecoveryPolicy | None' = None) -> None"
       },
       "properties": {},
       "signals": {},
@@ -1386,6 +1481,11 @@
         {
           "name": "probe_activity_window_s",
           "type": "float",
+          "kw_only": false
+        },
+        {
+          "name": "recovery",
+          "type": "RecoveryPolicy | None",
           "kw_only": false
         }
       ]

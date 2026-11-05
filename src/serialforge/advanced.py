@@ -32,6 +32,9 @@ from serialforge.enums import (
 from serialforge.errors import ConfigError
 from serialforge.byte_framer import ByteFramer
 from serialforge.byte_request import ByteRequest
+from serialforge.close_plan import ClosePlan
+from serialforge.close_report import CloseReport
+from serialforge.recovery_policy import RecoveryPolicy
 
 if TYPE_CHECKING:
     from serialforge.connection.command_call import CommandCall
@@ -147,6 +150,8 @@ class FramingConfig:
         max_buffer_bytes: Positive receive buffer capacity in bytes.
         silence_gap_s: Positive idle seconds; required for SILENCE_GAP.
         checksum: Checksum algorithm, NONE by default.
+        factory: Optional fresh bounded ByteFramer per reader/probe attempt;
+            when supplied, replaces mode framing without changing TX bytes.
     """
 
     mode: FramingMode = FramingMode.LINE
@@ -242,6 +247,7 @@ class RuntimeConfig:
             any reply byte before waiting for the full probe timeout; 0
             disables the screen.  Only devices that answer at any baudrate
             benefit.
+        recovery: Explicit RecoveryPolicy; None retains legacy recovery.
     """
 
     min_command_interval_s: float = 0.0
@@ -265,6 +271,7 @@ class RuntimeConfig:
     probe_model_timeout_s: float = 2.0
     probe_open_timeout_s: float = 1.0
     probe_activity_window_s: float = 0.3
+    recovery: RecoveryPolicy | None = None
 
     def __post_init__(self) -> None:
         """Validate runtime limits and timeout ranges."""
@@ -424,6 +431,9 @@ __all__ = [
     "FramingConfig",
     "ByteFramer",
     "ByteRequest",
+    "RecoveryPolicy",
+    "ClosePlan",
+    "CloseReport",
     "Checksum",
     "CommandPriority",
     "CommandTicket",

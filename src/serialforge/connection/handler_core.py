@@ -251,9 +251,11 @@ class HandlerCore(QObject):
         if worker is not None:
             worker.request_stop()
             for _ in range(50):
-                if worker.wait(100):
+                if worker.wait(100) and worker.resources_released:
                     break
                 worker.request_stop()
+                if not worker.isRunning():
+                    threading.Event().wait(0.1)
             else:
                 raise SerialForgeError("connection worker did not stop")
             self._worker = None

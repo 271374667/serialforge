@@ -50,6 +50,8 @@ class BaudProber:
         *,
         raw_received: Callable[[bytes], None] | None = None,
         raw_sent: Callable[[bytes], None] | None = None,
+        resource_started: Callable[[threading.Event], None] | None = None,
+        transport_started: Callable[[TransportProtocol], None] | None = None,
     ) -> None:
         """Retain the profile, backend, and per-device baud hint cache."""
         self._profile: DeviceProfile = profile
@@ -57,6 +59,8 @@ class BaudProber:
         self._cache: BaudCache = cache
         self._raw_received = raw_received
         self._raw_sent = raw_sent
+        self._resource_started = resource_started
+        self._transport_started = transport_started
 
     def probe(
         self,
@@ -100,6 +104,9 @@ class BaudProber:
         except PortBusyError as exc:
             self._log_skip(device.port, rates[0], exc)
             return None
+        released = threading.Event()
+        if self._resource_started is not None:
+            self._resource_started(released)
         done = threading.Event()
         lock = threading.Lock()
         abandoned = False
@@ -112,6 +119,8 @@ class BaudProber:
                 opened = self._backend.open(
                     device.port, PortOptions.build(config, rates[0])
                 )
+                if self._transport_started is not None:
+                    self._transport_started(opened)
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 open_error = exc
             with lock:
@@ -122,9 +131,7 @@ class BaudProber:
                 return
             if open_error is not None:
                 self._log_skip(device.port, rates[0], open_error)
-            if opened is not None:
-                self._close_quietly(opened)
-            PortRegistry.release(device.port, owner)
+            self.release_probe(opened, device.port, owner, released)
 
         threading.Thread(
             target=open_worker,
@@ -150,6 +157,7 @@ class BaudProber:
             return None
         if open_error is not None:
             PortRegistry.release(device.port, owner)
+            released.set()
             self._log_skip(device.port, rates[0], open_error)
             return None
         transport = opened
@@ -179,8 +187,7 @@ class BaudProber:
                 started,
             )
         finally:
-            self._close_quietly(transport)
-            PortRegistry.release(device.port, owner)
+            self.release_probe(transport, device.port, owner, released)
 
     def probe_models(
         self,
@@ -377,7 +384,9 @@ class BaudProber:
             if chunk:
                 parts = [chunk]
                 observed += chunk
-                while True:
+                for _ in range(15):
+                    if cancel.is_set():
+                        return None
                     extra = transport.read(4096, 0.0)
                     if not extra:
                         break
@@ -411,13 +420,21 @@ class BaudProber:
             return re.fullmatch(probe.expect, text) is not None
         return bool(probe.expect(text))
 
-    def _close_quietly(self, transport: TransportProtocol) -> None:
-        """Close one handle without hiding failures from the scan."""
+    def release_probe(self, transport: TransportProtocol | None, port: str, owner: object, released: threading.Event) -> None:
+        """Retain ownership until a normal or late probe handle really closes."""
         try:
-            transport.close()
+            if transport is not None:
+                transport.close()
         except (OSError, RuntimeError) as exc:
             if LOG_ENABLED:
                 logger.debug("probe close failed: {}", exc)
+            def retry() -> None:
+                time.sleep(0.02)
+                self.release_probe(transport, port, owner, released)
+            threading.Thread(target=retry, name="serialforge-probe-reclaim", daemon=True).start()
+            return
+        PortRegistry.release(port, owner)
+        released.set()
 
     def _log_skip(self, port: str, baudrate: int, error: BaseException) -> None:
         """Record one skipped candidate without raising to the caller."""

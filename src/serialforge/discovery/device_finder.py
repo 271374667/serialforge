@@ -22,7 +22,7 @@ from serialforge.discovery.port_scanner import PortScanner
 from serialforge.enums import ScanMode
 from serialforge.errors import ConfigError, ProbeError, SerialForgeError
 from serialforge.models import DeviceInfo, DeviceProfile
-from serialforge.protocols import PortBackend
+from serialforge.protocols import PortBackend, TransportProtocol
 
 # pylint: disable=no-name-in-module
 from serialforge.qt_core import QCoreApplication, QObject, Signal
@@ -100,6 +100,8 @@ class DeviceFinder(QObject):
         self._preserve_cancel: bool = False
         self._raw_received: Callable[[bytes], None] | None = None
         self._raw_sent: Callable[[bytes], None] | None = None
+        self._resource_started: Callable[[threading.Event], None] | None = None
+        self._probe_handles: list[TransportProtocol] = []
 
     def find(
         self, mode: ScanMode = ScanMode.ALL, *, port: str | None = None
@@ -135,6 +137,22 @@ class DeviceFinder(QObject):
     def cancel(self) -> None:
         """Request cooperative cancellation; completion still emits a list."""
         self._cancel.set()
+        with self._lock:
+            handles = tuple(self._probe_handles)
+        for transport in handles:
+            try:
+                transport.cancel_read()
+                transport.cancel_write()
+            except (OSError, RuntimeError) as exc:
+                if LOG_ENABLED:
+                    logger.debug("probe cancellation failed: {}", exc)
+
+    def _track_transport(self, transport: TransportProtocol) -> None:
+        """Retain handles so cooperative cancellation also interrupts I/O."""
+        with self._lock:
+            self._probe_handles.append(transport)
+        if self._cancel.is_set():
+            self.cancel()
 
     def forget(self, device: DeviceInfo) -> None:
         """Discard one remembered baudrate hint.
@@ -195,6 +213,8 @@ class DeviceFinder(QObject):
             self._cache,
             raw_received=self._raw_received,
             raw_sent=self._raw_sent,
+            resource_started=self._resource_started,
+            transport_started=self._track_transport,
         )
         return prober.probe(
             device,
@@ -221,6 +241,8 @@ class DeviceFinder(QObject):
             self._cache,
             raw_received=self._raw_received,
             raw_sent=self._raw_sent,
+            resource_started=self._resource_started,
+            transport_started=self._track_transport,
         )
         results: list[DeviceInfo] = []
         with ThreadPoolExecutor(max_workers=runtime.probe_pool_size) as pool:

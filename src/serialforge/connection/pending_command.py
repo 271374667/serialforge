@@ -37,6 +37,7 @@ class PendingCommand:
     byte_request: ByteRequest[Any] | None = None
     protocol_started_at: float | None = None
     completion_due: CompletionReason | None = None
+    internal: bool = False
 
 
 __all__ = ["PendingCommand"]

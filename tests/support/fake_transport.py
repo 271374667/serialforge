@@ -120,6 +120,10 @@ class FakeTransport:
         with self._condition:
             self._incoming.clear()
 
+    def reset_output_buffer(self) -> None:
+        """Clear the fake cancellation latch before controlled cleanup."""
+        self._cancelled_write = False
+
     def configure(self, params: Mapping[str, object]) -> None:
         """Apply another model's simulated serial parameters on this handle."""
         rate = params.get("baudrate")

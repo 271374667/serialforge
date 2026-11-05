@@ -10,12 +10,14 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from serialforge.advanced import (
+    ClosePlan,
     FramingConfig,
     ProbeSpec,
     RuntimeConfig,
     SerialConfig,
 )
 from serialforge.connection.read_thread import ReadThread
+from serialforge.connection.command_call import CommandCall
 from serialforge.discovery import DeviceFinder
 from serialforge.discovery.port_scanner import PortScanner
 from serialforge.enums import (
@@ -24,9 +26,11 @@ from serialforge.enums import (
     ConnectionState,
     FramingMode,
     ScanMode,
+    SendRoute,
 )
 from serialforge.errors import PortNotFoundError, SerialForgeError
 from serialforge.models import CommandResult, CommandSpec, DeviceInfo
+from serialforge.message import Message
 from serialforge.protocols import TransportProtocol
 
 # pylint: disable=no-name-in-module
@@ -59,6 +63,58 @@ class ConnectionWorker(QThread):
         self._finder: DeviceFinder | None = None
         self._connection_completed: threading.Event = threading.Event()
         self._connection_error: SerialForgeError | None = None
+        self._close_requested: threading.Event = threading.Event()
+        self._cleanup_started: threading.Event = threading.Event()
+        self._close_plan: ClosePlan | None = None
+        self._close_deadline: float = float("inf")
+        self._cleanup_deadline: float = float("inf")
+        self._io_lock: threading.RLock = threading.RLock()
+        self.cleanup_results: list[Message[object]] = []
+        self.cleanup_error: str = ""
+        self._recovery_deadline: float | None = None
+        self._recovering: bool = False
+        self._opening_done: threading.Event = threading.Event()
+        self._opening_done.set()
+        self._lease: object | None = None
+        self._probe_resources: list[threading.Event] = []
+
+    @property
+    def resources_released(self) -> bool:
+        """Report real reclamation, including abandoned late-open helpers."""
+        return self._opening_done.is_set() and all(event.is_set() for event in self._probe_resources) and self._port is None and self._transport is None and self._reader is None
+
+    def request_close(self, plan: ClosePlan, deadline: float) -> None:
+        """Cancel business before allowing the worker to run bounded cleanup."""
+        with self._io_lock:
+            if self._close_plan is None:
+                self._close_plan = plan
+                self._close_deadline = deadline
+                self._close_requested.set()
+                self._handler._dispatcher.begin_close()
+        finder = self._finder
+        if finder is not None:
+            finder.cancel()
+        self.cancel_close_io()
+
+    def cancel_close_io(self) -> None:
+        """Repeat normal-I/O cancellation without poisoning cleanup writes."""
+        with self._io_lock:
+            if self._cleanup_started.is_set() and time.monotonic() < self._cleanup_deadline:
+                return
+            reader = self._reader
+            if reader is not None and not self._cleanup_started.is_set():
+                reader.request_stop()
+            transport = self._transport
+            if transport is not None:
+                try:
+                    transport.cancel_read()
+                    transport.cancel_write()
+                except (OSError, RuntimeError) as exc:
+                    self.cleanup_error = str(exc)
+
+    def recovery_expired(self) -> bool:
+        """Test the total recovery deadline independently of retry counts."""
+        return self._recovery_deadline is not None and time.monotonic() >= self._recovery_deadline
 
     @property
     def port(self) -> str | None:
@@ -68,6 +124,7 @@ class ConnectionWorker(QThread):
     def request_stop(self) -> None:
         """Stop reads, writes, retries, and future command pumping."""
         self._stop.set()
+        self._close_requested.set()
         finder = self._finder
         if finder is not None:
             finder.cancel()
@@ -112,9 +169,7 @@ class ConnectionWorker(QThread):
         if initial:
             self._connection_error = payload
         self._handler._report_error(payload)
-        self._handler._transition(
-            ConnectionState.FAILED if initial else ConnectionState.RECONNECTING
-        )
+        self._handler._transition(ConnectionState.FAILED if initial else ConnectionState.RECONNECTING)
         return initial
 
     def finish_connection(self) -> None:
@@ -122,7 +177,7 @@ class ConnectionWorker(QThread):
         try:
             self.close_transport()
             self._handler._traffic.end_connection()
-            if self._stop.is_set():
+            if self._stop.is_set() or self._close_requested.is_set():
                 self._handler._transition(ConnectionState.DISCONNECTED)
         finally:
             self.finish_startup()
@@ -147,6 +202,16 @@ class ConnectionWorker(QThread):
         if transport is not None:
             transport.reset_input_buffer()
 
+    def interrupt_write(self) -> None:
+        """Cancel an in-progress call write without stopping the reader."""
+        with self._io_lock:
+            transport = self._transport
+            if transport is not None:
+                try:
+                    transport.cancel_write()
+                except (OSError, RuntimeError) as exc:
+                    self._handler._report_error(exc)
+
     # ty: ignore[missing-override-decorator] -- Python 3.11 has no typing.override;
     # do not require a development-only backport to run the installed library.
     def run(self) -> None:
@@ -156,50 +221,69 @@ class ConnectionWorker(QThread):
         attempts = 0
         first = True
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._close_requested.is_set():
+                if self.recovery_expired():
+                    self._handler._transition(ConnectionState.FAILED)
+                    break
                 try:
                     device = self.resolve_target(reconnect=not first)
-                    if self._stop.is_set():
+                    if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
                         break
                     self.open_device(device)
-                    if self._stop.is_set():
+                    if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
                         break
-                    attempts = 0
                     self.run_connected()
                     first = False
-                    if self._stop.is_set():
+                    if self._stop.is_set() or self._close_requested.is_set():
                         break
                     self._handler._transition(ConnectionState.RECONNECTING)
                 # A worker failure must reach the blocked caller as an error,
                 # including exceptions raised by application probe predicates.
                 except Exception as exc:  # pylint: disable=broad-exception-caught
-                    if not self._stop.is_set():
+                    if not self._stop.is_set() and not self._close_requested.is_set():
                         if self.report_failure(exc):
                             return
                         first = False
                 finally:
                     self.close_transport()
-                if self._stop.is_set():
+                if self._stop.is_set() or self._close_requested.is_set():
                     break
+                policy = runtime.recovery
+                if policy is not None and not policy.enabled:
+                    self._handler._transition(ConnectionState.FAILED)
+                    break
+                if not self._recovering:
+                    self._recovering = True
+                    attempts = 0
+                    if policy is not None and policy.total_timeout_s is not None:
+                        self._recovery_deadline = time.monotonic() + policy.total_timeout_s
                 attempts += 1
+                limit = policy.max_attempts if policy is not None and policy.max_attempts is not None else runtime.reconnect_max_attempts
                 if (
-                    runtime.reconnect_max_attempts is not None
-                    and attempts > runtime.reconnect_max_attempts
+                    limit is not None
+                    and attempts > limit
                 ):
                     self._handler._transition(ConnectionState.FAILED)
                     return
                 delay = min(
-                    runtime.reconnect_initial_s * 2 ** (attempts - 1),
+                    runtime.reconnect_initial_s * 2 ** min(attempts - 1, 30),
                     runtime.reconnect_max_s,
                 )
-                self._stop.wait(delay * random.uniform(0.9, 1.1))
+                if self._recovery_deadline is not None:
+                    delay = min(delay, max(0.0, self._recovery_deadline - time.monotonic()))
+                self._close_requested.wait(delay * random.uniform(0.9, 1.0))
         finally:
+            if self.recovery_expired() and not self._stop.is_set() and not self._close_requested.is_set():
+                self._handler._transition(ConnectionState.FAILED)
             self.finish_connection()
 
     def resolve_target(self, *, reconnect: bool) -> DeviceInfo:
         """Resolve an explicit target or ask discovery for a matching device."""
         if reconnect and self._device is not None:
             previous = self._device
+            policy = self._handler._profile.runtime.recovery
+            if policy is not None and policy.mode == "original_port":
+                return previous
             candidates = PortScanner(
                 self._handler._profile, BackendSwitch.current()
             ).scan()
@@ -226,13 +310,20 @@ class ConnectionWorker(QThread):
         if isinstance(target, DeviceInfo):
             return target
         self._handler._transition(ConnectionState.PROBING)
-        finder = DeviceFinder(self._handler._profile)
+        profile = self._handler._profile
+        if self._recovery_deadline is not None:
+            remaining = self._recovery_deadline - time.monotonic()
+            if remaining <= 0:
+                raise SerialForgeError("recovery window exhausted")
+            profile = replace(profile, runtime=replace(profile.runtime, probe_total_timeout_s=min(profile.runtime.probe_total_timeout_s, remaining)))
+        finder = DeviceFinder(profile)
         finder._preserve_cancel = True
         finder._raw_received = self._handler.raw_received.emit
         finder._raw_sent = self._handler.raw_sent.emit
+        finder._resource_started = self._probe_resources.append
         self._finder = finder
         try:
-            if self._stop.is_set():
+            if self._stop.is_set() or self._close_requested.is_set():
                 raise PortNotFoundError("device discovery was cancelled")
             results = finder.find(ScanMode.FIRST_MATCH)
         finally:
@@ -250,18 +341,21 @@ class ConnectionWorker(QThread):
         assert isinstance(serial_config, SerialConfig)
         baudrate = device.baudrate or profile.baudrates[0]
         self._handler._transition(ConnectionState.CONNECTING)
-        PortRegistry.acquire(device.port, self._handler)
+        lease = object()
+        PortRegistry.acquire(device.port, lease)
+        self._lease = lease
         self._port = device.port
-        transport = BackendSwitch.current().open(
-            device.port, PortOptions.build(serial_config, baudrate)
-        )
+        transport = self.open_handle(device, serial_config, baudrate, lease)
         self._transport = transport
         transport.set_control_lines(
             dtr=serial_config.dtr, rts=serial_config.rts
         )
         if serial_config.rx_buffer_size is not None:
             transport.set_buffer_size(serial_config.rx_buffer_size)
-        if self._stop.wait(serial_config.settle_time_s):
+        settle = serial_config.settle_time_s
+        if self._recovery_deadline is not None:
+            settle = min(settle, max(0.0, self._recovery_deadline - time.monotonic()))
+        if self._close_requested.wait(settle) or self._stop.is_set() or self.recovery_expired():
             return
         framing = profile.framing or FramingConfig(
             mode=FramingMode.LINE,
@@ -270,15 +364,68 @@ class ConnectionWorker(QThread):
         self._device = device
         self._io_failed.clear()
         self._handler._dispatcher.set_clear_input(self.clear_input)
+        self._handler._dispatcher.set_interrupt_write(self.interrupt_write)
         self._handler._dispatcher.set_connected(True)
+        self._handler._dispatcher.set_ready(False)
         reader = ReadThread(self._handler, transport, framing)
         self._reader = reader
         reader.start()
 
+    def open_handle(self, device: DeviceInfo, config: SerialConfig, baudrate: int, lease: object) -> TransportProtocol:
+        """Bound driver open and reclaim a late handle without activating it."""
+        backend = BackendSwitch.current()
+        opened: list[TransportProtocol] = []
+        errors: list[Exception] = []
+        ready = threading.Event()
+        lock = threading.Lock()
+        abandoned = False
+        finished = threading.Event()
+        self._opening_done = finished
+
+        def open_port() -> None:
+            try:
+                opened.append(backend.open(device.port, PortOptions.build(config, baudrate)))
+            except Exception as exc:
+                errors.append(exc)
+            with lock:
+                discard = abandoned
+                ready.set()
+            if discard:
+                if opened:
+                    while True:
+                        try:
+                            opened[0].close()
+                            break
+                        except (OSError, RuntimeError) as exc:
+                            self.cleanup_error = f"late open reclamation: {exc}"
+                            time.sleep(0.02)
+                PortRegistry.release(device.port, lease)
+            finished.set()
+
+        threading.Thread(target=open_port, name=f"serialforge-connect-open-{device.port}", daemon=True).start()
+        end = time.monotonic() + self._handler._profile.runtime.probe_open_timeout_s
+        if self._recovery_deadline is not None:
+            end = min(end, self._recovery_deadline)
+        while not ready.is_set() and not self._stop.is_set() and not self._close_requested.is_set() and time.monotonic() < end:
+            ready.wait(0.005)
+        with lock:
+            abandoned = not ready.is_set()
+        if abandoned:
+            self._port = None
+            self._lease = None
+            raise SerialForgeError("serial open cancelled or exceeded its budget; late handle will be reclaimed")
+        if errors:
+            raise errors[0]
+        return opened[0]
+
     def run_connected(self) -> None:
         """Run initialization, publish state, and pump until loss or stop."""
         profile = self._handler._profile
-        for item in self._handler._init_sequence:
+        policy = profile.runtime.recovery
+        if self._recovering and policy is not None and policy.verify_identity and not self.check_heartbeat():
+            raise SerialForgeError("recovered device failed identity verification")
+        sequence = self._handler._init_sequence if not self._recovering or policy is None or policy.run_init else ()
+        for item in sequence:
             try:
                 result = self._run_command(item)
             except SerialForgeError as exc:
@@ -288,9 +435,9 @@ class ConnectionWorker(QThread):
                 self._handler._report_error(
                     SerialForgeError(f"initialization command failed: {item!r}")
                 )
-            if self._stop.is_set() or self._reader_failed():
+            if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired() or self._reader_failed():
                 break
-        if self._stop.is_set():
+        if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
             return
         if self._reader_failed():
             raise SerialForgeError(
@@ -307,9 +454,12 @@ class ConnectionWorker(QThread):
                 port, f"RECONNECTED attempt={self._reconnects}"
             )
         self._handler._transition(ConnectionState.CONNECTED)
+        self._handler._dispatcher.set_ready(True)
+        self._recovering = False
+        self._recovery_deadline = None
         self.finish_startup()
         last_heartbeat = time.monotonic()
-        while not self._stop.is_set() and not self._reader_failed():
+        while not self._stop.is_set() and not self._close_requested.is_set() and not self._reader_failed():
             self._handler._dispatcher.pump()
             self._handler._traffic.flush_stream_traffic()
             if (
@@ -320,8 +470,8 @@ class ConnectionWorker(QThread):
                     self._io_failed.set()
                     break
                 last_heartbeat = time.monotonic()
-            self._stop.wait(0.005)
-        if not self._stop.is_set() and self._reader is not None:
+            self._close_requested.wait(0.005)
+        if not self._stop.is_set() and not self._close_requested.is_set() and self._reader is not None:
             failure = self._reader.failure
             self._handler._report_error(
                 failure or SerialForgeError("serial connection was lost")
@@ -349,9 +499,9 @@ class ConnectionWorker(QThread):
         )
         try:
             ticket = dispatcher.submit(
-                item, priority=CommandPriority.HIGH, allow_raw_text=False
+                item, priority=CommandPriority.HIGH, allow_raw_text=False, _internal=True
             )
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._close_requested.is_set() and not self.recovery_expired():
                 for result in tuple(received):
                     if result.request_id == ticket.request_id:
                         return result
@@ -409,31 +559,102 @@ class ConnectionWorker(QThread):
 
     def close_transport(self) -> None:
         """Stop the reader, close the handle, and release ownership."""
+        if self._close_plan is not None and not self._cleanup_started.is_set():
+            self.run_cleanup()
         dispatcher = self._handler._dispatcher
         dispatcher.set_connected(
             False,
-            user_initiated=self._stop.is_set(),
+            user_initiated=self._stop.is_set() or self._close_requested.is_set(),
             reconnecting=(
-                not self._stop.is_set()
+                not self._stop.is_set() and not self._close_requested.is_set()
                 and self._handler.state is ConnectionState.RECONNECTING
             ),
         )
         reader = self._reader
-        self._reader = None
         if reader is not None:
             reader.request_stop()
-            reader.wait(2000)
+            # A public close may time out, but the worker retains the live
+            # reader and lease until the driver actually releases its I/O.
+            while not reader.wait(20):
+                reader.request_stop()
+            self._reader = None
         transport = self._transport
-        self._transport = None
         if transport is not None:
-            try:
-                transport.close()
-            except (OSError, RuntimeError) as exc:
-                self._handler._report_error(exc)
+            while True:
+                try:
+                    transport.close()
+                    break
+                except (OSError, RuntimeError) as exc:
+                    if not self.cleanup_error:
+                        self.cleanup_error = str(exc)
+                        self._handler._report_error(exc)
+                    time.sleep(0.02)
+            self._transport = None
         port = self._port
         self._port = None
         if port is not None:
-            PortRegistry.release(port, self._handler)
+            lease = self._lease
+            self._lease = None
+            if lease is not None:
+                PortRegistry.release(port, lease)
+
+    def run_cleanup(self) -> None:
+        """Use the existing reader and dispatcher for one shared-budget batch."""
+        plan = self._close_plan
+        assert plan is not None
+        reader = self._reader
+        if reader is not None:
+            reader.request_stop()
+            while not reader.wait(10):
+                reader.request_stop()
+                if time.monotonic() >= self._close_deadline:
+                    self.cleanup_error = "normal read did not stop before close deadline"
+                    # Resource reclamation continues after the public result.
+                    return
+            self._reader = None
+        with self._io_lock:
+            self._cleanup_started.set()
+            self._cleanup_deadline = min(self._close_deadline, time.monotonic() + plan.cleanup_timeout_s)
+        transport = self._transport
+        if not plan.cleanup or transport is None or self._stop.is_set() or time.monotonic() >= self._cleanup_deadline:
+            if plan.cleanup:
+                self.cleanup_error = "cleanup could not start on an available transport within budget"
+            return
+        dispatcher = self._handler._dispatcher
+        calls: list[CommandCall[object]] = []
+        try:
+            transport.reset_output_buffer()
+            transport.reset_input_buffer()
+            self._io_failed.clear()
+            framing = self._handler._profile.framing or FramingConfig(terminator=self._handler._profile.terminator.encode(self._handler._profile.encoding))
+            self._reader = ReadThread(self._handler, transport, framing)
+            dispatcher.begin_cleanup()
+            self._reader.start()
+
+            def factory(request_id: str, spec: CommandSpec | None, route: SendRoute) -> CommandCall[object]:
+                call: CommandCall[object] = CommandCall(request_id, spec, route, context={}, timeout_s=plan.cleanup_timeout_s,
+                    deadline=self._cleanup_deadline, dispatch=lambda action: None, cancel=dispatcher.cancel_ticket)
+                calls.append(call)
+                return call
+
+            for item in plan.cleanup:
+                dispatcher.submit(item, _cleanup=True, _ticket_factory=factory)
+            while not self._stop.is_set() and time.monotonic() < self._cleanup_deadline and not all(call.done for call in calls):
+                if self._reader_failed():
+                    break
+                dispatcher.pump()
+                time.sleep(0.002)
+        except Exception as exc:
+            self.cleanup_error = f"cleanup failed: {exc}"
+            self._handler._report_error(exc)
+        finally:
+            for call in calls:
+                if not call.done:
+                    dispatcher.cancel_ticket(call, CommandStatus.CANCELLED if self._stop.is_set() else CommandStatus.TIMEOUT)
+                self.cleanup_results.append(call.terminal_result())
+            if any(not result.ok for result in self.cleanup_results):
+                self.cleanup_error = self.cleanup_error or "cleanup batch failed or exceeded its shared budget"
+            dispatcher.set_connected(False, user_initiated=True)
 
 
 __all__ = ["ConnectionWorker"]

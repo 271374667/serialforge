@@ -44,6 +44,9 @@ class TransportProtocol(Protocol):
     def reset_input_buffer(self) -> None:
         """Discard stale input after a command timeout."""
 
+    def reset_output_buffer(self) -> None:
+        """Discard cancelled normal writes before a controlled cleanup batch."""
+
     def configure(self, params: Mapping[str, object]) -> None:
         """Reapply serial settings on an already open probe handle."""
 
