@@ -32,6 +32,7 @@ class PendingCommand:
     raw_frames: list[bytes] = field(default_factory=list)
     values: list[Any] = field(default_factory=list)
     finished: bool = False
+    accepted: bytes = b""
 
 
 __all__ = ["PendingCommand"]

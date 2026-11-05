@@ -136,8 +136,6 @@ class ConnectionWorker(QThread):
             written = transport.write(data)
             if written > 0:
                 self._handler.raw_sent.emit(data[:written])
-            if written != len(data):
-                self._io_failed.set()
             return written
         except (OSError, RuntimeError):
             self._io_failed.set()

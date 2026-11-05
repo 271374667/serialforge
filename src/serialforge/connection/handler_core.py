@@ -12,7 +12,7 @@ from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connection_worker import ConnectionWorker
 from serialforge.diagnostics import TrafficLogger
 from serialforge.enums import CommandStatus, ConnectionState, SendRoute
-from serialforge.errors import CommandError, ConfigError, SerialForgeError
+from serialforge.errors import CommandError, ConfigError, FramingError, SerialForgeError
 from serialforge.models import (
     CommandResult,
     CommandSpec,
@@ -127,6 +127,7 @@ class HandlerCore(QObject):
         self._state_lock: threading.RLock = threading.RLock()
         self._worker: ConnectionWorker | None = None
         self._startup_cancel: threading.Event | None = None
+        self._framing_errors: int = 0
         self._traffic: TrafficLogger = TrafficLogger(
             self._log, profile.runtime, encoding=profile.encoding
         )
@@ -282,6 +283,11 @@ class HandlerCore(QObject):
         port = worker.port if worker is not None else None
         self._traffic.record_rx(port or "-", frame)
         self._dispatcher.receive_frame(frame)
+
+    def _framing_failed(self, error: FramingError) -> None:
+        """Expose parser failures without silently killing the receive loop."""
+        self._framing_errors += 1
+        self._report_error(error)
 
     def _record_tx(
         self, data: bytes, route: SendRoute, spec: CommandSpec | None
@@ -448,4 +454,5 @@ class HandlerCore(QObject):
         return replace(
             self._dispatcher.stats(),
             dropped_traffic_lines=self._traffic.dropped_traffic_lines,
+            framing_errors=self._framing_errors,
         )

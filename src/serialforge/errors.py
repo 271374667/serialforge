@@ -49,6 +49,15 @@ class FramingError(SerialForgeError):
     """Raised when a frame cannot be split or validated."""
 
 
+class RecoverableFramingError(FramingError):
+    """Report a bad frame after the plugin has restored a usable boundary."""
+
+    def __init__(self, message: str, raw_data: bytes = b"") -> None:
+        """Retain discarded partial bytes for diagnostics and failed calls."""
+        super().__init__(message)
+        self.raw_data: bytes = raw_data
+
+
 class CommandError(SerialForgeError):
     """Raised for invalid command declarations or usage."""
 
@@ -118,6 +127,7 @@ __all__ = [
     "PermissionDeniedError",
     "ProbeError",
     "FramingError",
+    "RecoverableFramingError",
     "CommandError",
     "ConfigError",
     "CommandExecutionError",

@@ -292,7 +292,7 @@ class SerialForge(QObject):
             framing = self._probe_framings.get(
                 threading.get_ident(), self._receive_framing
             )
-            if framing.mode is FramingMode.LINE:
+            if framing.mode is FramingMode.LINE and framing.factory is None:
                 source = threading.get_ident()
                 splitter = self._receive_splitters.get(source)
                 if splitter is None:
@@ -937,7 +937,7 @@ class SerialForge(QObject):
     @overload
     def send_async(
         self,
-        target: CommandSpec | str,
+        target: CommandSpec | str | bytes,
         /,
         *,
         timeout_s: float = 3.0,
@@ -948,7 +948,7 @@ class SerialForge(QObject):
 
     def send_async(
         self,
-        target: CommandSpec | str,
+        target: CommandSpec | str | bytes,
         /,
         *,
         timeout_s: float = 3.0,
@@ -1030,7 +1030,7 @@ class SerialForge(QObject):
     @overload
     def send_sync(
         self,
-        target: CommandSpec | str,
+        target: CommandSpec | str | bytes,
         /,
         *,
         wait_timeout_s: float = 3.0,
@@ -1041,7 +1041,7 @@ class SerialForge(QObject):
 
     def send_sync(
         self,
-        target: CommandSpec | str,
+        target: CommandSpec | str | bytes,
         /,
         *,
         wait_timeout_s: float = 3.0,
@@ -1066,6 +1066,7 @@ class SerialForge(QObject):
             target
             if isinstance(target, CommandSpec)
             else self._registry.resolve_text(target, core._profile.terminator)
+            if isinstance(target, str) else None
         )
         spec = resolved[0] if isinstance(resolved, tuple) else resolved
         if spec is not None and spec.mode is ResponseMode.STREAM:

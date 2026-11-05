@@ -6,8 +6,9 @@ import time
 from collections.abc import Callable
 
 from serialforge.advanced import FramingConfig
+from serialforge.byte_framer import ByteFramer
 from serialforge.enums import FramingMode
-from serialforge.errors import FramingError
+from serialforge.errors import FramingError, RecoverableFramingError
 
 
 class FrameSplitter:
@@ -28,9 +29,47 @@ class FrameSplitter:
         self._buffer = bytearray()
         self._last_byte_at = None
         self._clock: Callable[[], float] = clock
+        self._plugin: ByteFramer | None = (
+            self._config.factory(self._config)
+            if self._config.factory is not None else None
+        )
+
+    def reset(self) -> None:
+        """Discard all state before reusing a splitter at a boundary."""
+        self._buffer.clear()
+        self._last_byte_at = None
+        if self._plugin is not None:
+            self._plugin.reset()
+
+    def plugin_frames(self, data: bytes | None) -> list[bytes]:
+        """Validate plugin output and preserve recoverable error semantics."""
+        assert self._plugin is not None
+        try:
+            frames = (self._plugin.flush() if data is None
+                      else self._plugin.feed(data))
+            if not isinstance(frames, list):
+                raise TypeError("framer must return list[bytes]")
+            total = 0
+            for frame in frames:
+                if not isinstance(frame, bytes):
+                    raise TypeError("framer emitted a non-bytes frame")
+                self.limit_frame(frame)
+                total += max(1, len(frame))
+                if total > self._config.max_buffer_bytes:
+                    raise FramingError("framer output exceeded max_buffer_bytes")
+            return frames
+        except RecoverableFramingError:
+            raise
+        except Exception as exc:
+            raise FramingError(f"framer plugin failed: {exc}") from exc
 
     def feed(self, data: bytes) -> list[bytes]:
         """Append bytes and return every complete frame now available."""
+        if self._plugin is not None:
+            if len(data) > self._config.max_buffer_bytes:
+                self.reset()
+                raise FramingError("framer input exceeded max_buffer_bytes")
+            return self.plugin_frames(data)
         if data:
             self._buffer.extend(data)
             self._last_byte_at = self._clock()
@@ -47,6 +86,8 @@ class FrameSplitter:
 
     def flush(self, *, now: float | None = None) -> list[bytes]:
         """Emit a silence-gap frame after the configured idle period."""
+        if self._plugin is not None:
+            return self.plugin_frames(None)
         if self._config.mode is not FramingMode.SILENCE_GAP:
             return []
         if not self._buffer or self._last_byte_at is None:

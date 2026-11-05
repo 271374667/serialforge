@@ -32,6 +32,7 @@
     "ProbeSpec",
     "FramingMode",
     "FramingConfig",
+    "ByteFramer",
     "Checksum",
     "CommandPriority",
     "CommandTicket",
@@ -56,6 +57,7 @@
     "PermissionDeniedError",
     "ProbeError",
     "FramingError",
+    "RecoverableFramingError",
     "CommandError",
     "ConfigError",
     "CommandExecutionError",
@@ -91,11 +93,11 @@
         ],
         "send_async": [
           "(self, target: 'Spec[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]'",
-          "(self, target: 'CommandSpec | str', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'"
+          "(self, target: 'CommandSpec | str | bytes', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'"
         ],
         "send_sync": [
           "(self, target: 'Spec[T]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[T]'",
-          "(self, target: 'CommandSpec | str', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'"
+          "(self, target: 'CommandSpec | str | bytes', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'"
         ]
       },
       "methods": {
@@ -110,8 +112,8 @@
         "connect_sync": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'None'",
         "connect_async": "(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'ConnectCall'",
         "disconnect": "(self) -> 'None'",
-        "send_async": "(self, target: 'CommandSpec | str', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
-        "send_sync": "(self, target: 'CommandSpec | str', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
+        "send_async": "(self, target: 'CommandSpec | str | bytes', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]'",
+        "send_sync": "(self, target: 'CommandSpec | str | bytes', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]'",
         "set_log_config": "(self, config: 'LogConfig') -> 'None'",
         "stats": "(self) -> 'HandlerStats'",
         "check_errors": "(self) -> 'None'"
@@ -1007,7 +1009,7 @@
     "serialforge.advanced.FramingConfig": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, mode: 'FramingMode' = <FramingMode.LINE: 'line'>, terminator: 'bytes' = b'\\r\\n', start_marker: 'bytes' = b'', end_marker: 'bytes' = b'', length_offset: 'int' = 0, length_size: 'int' = 2, byteorder: 'str' = 'little', max_frame_length: 'int' = 65536, max_buffer_bytes: 'int' = 262144, silence_gap_s: 'float | None' = None, checksum: 'Checksum' = <Checksum.NONE: 'none'>) -> None"
+        "__init__": "(self, mode: 'FramingMode' = <FramingMode.LINE: 'line'>, terminator: 'bytes' = b'\\r\\n', start_marker: 'bytes' = b'', end_marker: 'bytes' = b'', length_offset: 'int' = 0, length_size: 'int' = 2, byteorder: 'str' = 'little', max_frame_length: 'int' = 65536, max_buffer_bytes: 'int' = 262144, silence_gap_s: 'float | None' = None, checksum: 'Checksum' = <Checksum.NONE: 'none'>, factory: 'Callable[[FramingConfig], ByteFramer] | None' = None) -> None"
       },
       "properties": {},
       "signals": {},
@@ -1066,8 +1068,25 @@
           "name": "checksum",
           "type": "Checksum",
           "kw_only": false
+        },
+        {
+          "name": "factory",
+          "type": "Callable[[FramingConfig], ByteFramer] | None",
+          "kw_only": false
         }
       ]
+    },
+    "serialforge.advanced.ByteFramer": {
+      "overloads": {},
+      "methods": {
+        "feed": "(self, data: 'bytes') -> 'list[bytes]'",
+        "flush": "(self) -> 'list[bytes]'",
+        "reset": "(self) -> 'None'",
+        "__init__": "(self, *args, **kwargs)"
+      },
+      "properties": {},
+      "signals": {},
+      "attributes": {}
     },
     "serialforge.advanced.Checksum": {
       "members": {
@@ -1310,7 +1329,7 @@
     "serialforge.advanced.HandlerStats": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, srtt_s: 'float | None' = None, rttvar_s: 'float | None' = None, poll_interval_s: 'float | None' = None, rto_s: 'float | None' = None, dropped_events: 'int' = 0, dropped_traffic_lines: 'int' = 0, dropped_background_errors: 'int' = 0) -> None"
+        "__init__": "(self, srtt_s: 'float | None' = None, rttvar_s: 'float | None' = None, poll_interval_s: 'float | None' = None, rto_s: 'float | None' = None, dropped_events: 'int' = 0, dropped_traffic_lines: 'int' = 0, dropped_background_errors: 'int' = 0, framing_errors: 'int' = 0, dropped_frames: 'int' = 0, rejected_commands: 'int' = 0) -> None"
       },
       "properties": {},
       "signals": {},
@@ -1347,6 +1366,21 @@
         },
         {
           "name": "dropped_background_errors",
+          "type": "int",
+          "kw_only": false
+        },
+        {
+          "name": "framing_errors",
+          "type": "int",
+          "kw_only": false
+        },
+        {
+          "name": "dropped_frames",
+          "type": "int",
+          "kw_only": false
+        },
+        {
+          "name": "rejected_commands",
           "type": "int",
           "kw_only": false
         }
@@ -1570,6 +1604,15 @@
     "serialforge.errors.FramingError": {
       "overloads": {},
       "methods": {},
+      "properties": {},
+      "signals": {},
+      "attributes": {}
+    },
+    "serialforge.errors.RecoverableFramingError": {
+      "overloads": {},
+      "methods": {
+        "__init__": "(self, message: 'str', raw_data: 'bytes' = b'') -> 'None'"
+      },
       "properties": {},
       "signals": {},
       "attributes": {}

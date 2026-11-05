@@ -183,7 +183,7 @@ class CommandDispatcher(QObject):
     # pylint: disable=too-many-branches
     def submit(
         self,
-        target: CommandSpec | str,
+        target: CommandSpec | str | bytes,
         *,
         priority: CommandPriority = CommandPriority.NORMAL,
         allow_raw_text: bool = True,
@@ -214,6 +214,13 @@ class CommandDispatcher(QObject):
             route = SendRoute.SPEC
             actual_params = params
             sent = self.render_request(spec, params)
+        elif isinstance(target, bytes):
+            if params:
+                raise CommandError("bytes cannot receive text params")
+            spec = None
+            route = SendRoute.RAW
+            actual_params = {}
+            sent = target
         elif isinstance(target, str):
             if params:
                 raise CommandError("text command cannot also receive params")
@@ -640,7 +647,21 @@ class CommandDispatcher(QObject):
                 elif spec.mode is not ResponseMode.NO_REPLY:
                     self._inflight.append(pending)
         try:
-            written = self._write(pending.sent)
+            written = 0
+            while written < len(pending.sent):
+                with self._lock:
+                    if pending.finished or pending.ticket.cancelled:
+                        self._finish(pending, CommandStatus.CANCELLED)
+                        return
+                    if self._clock() >= pending.ticket.deadline:
+                        self.timeout(pending, self._clock(), CompletionReason.DEADLINE)
+                        return
+                count = self._write(pending.sent[written:])
+                if not 0 < count <= len(pending.sent) - written:
+                    raise OSError("serial write made no progress or returned an invalid count")
+                written += count
+                with self._lock:
+                    pending.accepted = pending.sent[:written]
         except (OSError, RuntimeError) as exc:
             with self._lock:
                 self._remember_retry(pending)
@@ -764,7 +785,7 @@ class CommandDispatcher(QObject):
             context=pending.ticket.context,
             route=pending.route,
             params=pending.params,
-            sent=pending.sent if pending.started_at is not None else b"",
+            sent=pending.accepted,
             status=status,
             data=data,
             raw_frames=tuple(pending.raw_frames),

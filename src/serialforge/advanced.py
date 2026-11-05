@@ -30,6 +30,7 @@ from serialforge.enums import (
     TimeoutPolicy,
 )
 from serialforge.errors import ConfigError
+from serialforge.byte_framer import ByteFramer
 
 if TYPE_CHECKING:
     from serialforge.connection.command_call import CommandCall
@@ -158,6 +159,7 @@ class FramingConfig:
     max_buffer_bytes: int = 262144
     silence_gap_s: float | None = None
     checksum: Checksum = Checksum.NONE
+    factory: Callable[[FramingConfig], ByteFramer] | None = None
 
     def __post_init__(self) -> None:
         """Validate framing boundaries."""
@@ -339,6 +341,9 @@ class HandlerStats:
     dropped_events: int = 0
     dropped_traffic_lines: int = 0
     dropped_background_errors: int = 0
+    framing_errors: int = 0
+    dropped_frames: int = 0
+    rejected_commands: int = 0
 
 
 @dataclass(frozen=True)
@@ -416,6 +421,7 @@ __all__ = [
     "ProbeSpec",
     "FramingMode",
     "FramingConfig",
+    "ByteFramer",
     "Checksum",
     "CommandPriority",
     "CommandTicket",

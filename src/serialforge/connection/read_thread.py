@@ -6,7 +6,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from serialforge.advanced import FramingConfig
-from serialforge.errors import FramingError
+from serialforge.errors import FramingError, RecoverableFramingError
 from serialforge.protocols import TransportProtocol
 
 # pylint: disable=no-name-in-module
@@ -56,19 +56,32 @@ class ReadThread(QThread):
                     break
                 if chunk:
                     parts = [chunk]
-                    while True:
+                    # A continuous device must not starve cancellation/flush.
+                    for _ in range(15):
+                        if self._stop.is_set():
+                            break
                         extra = self._transport.read(4096, 0.0)
                         if not extra:
                             break
                         self._handler.raw_received.emit(extra)
                         parts.append(extra)
-                    for frame in self._splitter.feed(b"".join(parts)):
-                        self._handler._receive_frame(frame)
-                for frame in self._splitter.flush():
-                    self._handler._receive_frame(frame)
-        except (OSError, RuntimeError, FramingError) as exc:
+                    try:
+                        for frame in self._splitter.feed(b"".join(parts)):
+                            if not self._stop.is_set():
+                                self._handler._receive_frame(frame)
+                    except RecoverableFramingError as exc:
+                        self._handler._framing_failed(exc)
+                try:
+                    for frame in self._splitter.flush():
+                        if not self._stop.is_set():
+                            self._handler._receive_frame(frame)
+                except RecoverableFramingError as exc:
+                    self._handler._framing_failed(exc)
+        except Exception as exc:
             if not self._stop.is_set():
-                self.failure = exc
+                self.failure = exc if isinstance(exc, (OSError, FramingError)) else FramingError(str(exc))
+                if isinstance(self.failure, FramingError):
+                    self._handler._framing_failed(self.failure)
 
 
 __all__ = ["ReadThread"]
