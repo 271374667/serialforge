@@ -23,7 +23,7 @@ nav:
       - 声明信号、流式与上报: advanced/stream-events.md
       - 接收定界与编码: advanced/framing.md
       - 生命周期与重连: advanced/lifecycle.md
-      - 字节协议与受控关闭: advanced/byte-protocols.md
+      - 原始字节、混合协议与安全收尾: advanced/byte-protocols.md
       - 错误与诊断: advanced/errors.md
       - 完整示例: advanced/examples.md
   - API 参考: api.md

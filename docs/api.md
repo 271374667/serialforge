@@ -1,6 +1,6 @@
 # API 参考
 
-> 基线 commit: `fd434c7`（2026-11-02）
+> 基线 commit: `9684d42`（2026-11-05）
 
 ## 命名空间
 
@@ -27,14 +27,31 @@ def list_devices(self) -> 'list[DeviceInfo]': ...
 def connect_sync(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'None': ...
 def connect_async(self, target: 'DeviceInfo | list[DeviceInfo] | None' = None, *, model: 'str | None' = None) -> 'ConnectCall': ...
 def disconnect(self) -> 'None': ...
+def close_async(self, plan: 'ClosePlan | None' = None) -> 'CommandCall[CloseReport]': ...
+def close_sync(self, plan: 'ClosePlan | None' = None) -> 'Message[CloseReport]': ...
+def send_async(self, target: 'bytes', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]': ...
+def send_async(self, target: 'ByteRequest[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]': ...
 def send_async(self, target: 'Spec[T]', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[T]': ...
 def send_async(self, target: 'CommandSpec | str', /, *, timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'CommandCall[Any]': ...
 def send_sync(self, target: 'Spec[T]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[T]': ...
 def send_sync(self, target: 'CommandSpec | str', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]': ...
+def send_sync(self, target: 'bytes', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[Any]': ...
+def send_sync(self, target: 'ByteRequest[T]', /, *, wait_timeout_s: 'float' = 3.0, priority: 'CommandPriority' = <CommandPriority.NORMAL: 0>, params: 'Mapping[str, object]' = mappingproxy({}), context: 'Mapping[str, object]' = mappingproxy({})) -> 'Message[T]': ...
 def set_log_config(self, config: 'LogConfig') -> 'None': ...
 def stats(self) -> 'HandlerStats': ...
 def check_errors(self) -> 'None': ...
 ```
+
+上表按常用目标拆开展示；bytes/ByteRequest 仍保留统一签名里的 `params` 参数，但不接受非空文本参数。请求字节请在应用侧构造。
+
+门面信号：
+
+| 信号 | 参数 | 用途 |
+| --- | --- | --- |
+| `received` | `Message[Any]` | 非空原始接收数据；默认 LINE 保留完整行尾 |
+| `raw_sent` | `bytes` | 驱动确认接受的字节；不代表设备确认，部分写入可能分次发出 |
+| `connection_state_changed` | `ConnectionState` | 连接状态变化 |
+| `frames_received` | `tuple[bytes, ...]` | 主线程完整帧批次，含空帧；队列有界，丢弃计入 `stats().dropped_frames` |
 
 ## DeviceModel
 
@@ -67,6 +84,21 @@ def remove(self, spec: 'CommandSpec | EventSpec', /) -> 'None': ...
 def set_init_sequence(self, items: 'Sequence[CommandSpec | str]') -> 'None': ...
 def get(self, name: 'str') -> 'CommandSpec | EventSpec | None': ...
 ```
+
+## 原始字节扩展（advanced）
+
+这些类型不增加顶层导出；从 `serialforge.advanced` 导入。调用方式、完成条件与逐步示例见[原始字节、混合协议与安全收尾](advanced/byte-protocols.md)。
+
+| 类型 | 关键字段/成员 | 作用 |
+| --- | --- | --- |
+| `ByteRequest[T]` | `request`, `accept`, `parser`, `response_timeout_s=4.0`, `silence_s=0.3`, `count=None`, `until=None`, `queue_timeout_s=None`, `max_frames=256`, `max_response_bytes=262144` | 本次 bytes 请求的帧匹配、解析和完成规则；不加入型号注册表 |
+| `ByteFramer` | `feed(bytes) -> list[bytes]`, `flush() -> list[bytes]`, `reset()` | 应用提供的增量分帧协议，由 `FramingConfig.factory` 为每个读线程/探测尝试创建新状态 |
+| `FramingConfig.factory` | `Callable[[FramingConfig], ByteFramer] \| None` | 提供时替代内置模式；不提供时原四种模式不变 |
+| `RecoveryPolicy` | `enabled=True`, `mode="identity"`, `total_timeout_s=None`, `max_attempts=None`, `verify_identity=True`, `run_init=True` | 控制禁用/原端口/身份发现恢复、总窗、次数、身份重验和初始化 |
+| `ClosePlan` | `cleanup`, `timeout_s=5.0`, `cleanup_timeout_s=1.0` | 应用提供最多 256 条 bytes/ByteRequest 清理批次及共享时限 |
+| `CloseReport` | `released`, `cleanup_results`, `error_message` | 关闭调用实际资源释放及逐条清理结果 |
+
+`RecoveryPolicy` 通过型号的 `RuntimeConfig.recovery` 配置；未设置时保留原策略。失败的关闭调用仍能从 `CommandExecutionError.result.data[0]` 或 `terminal_result().data[0]` 取得 `CloseReport`。`CompletionReason.QUEUE_TIMEOUT` 与 `WRITE_TIMEOUT` 分别表示排队预算耗尽和驱动写超时；现有文本 `received`、Spec 身份和成功回调语义不变。
 
 ## Spec
 
@@ -114,7 +146,7 @@ Spec 可在模块级、Qt 应用创建前声明；首次访问 received 需已�
 - scan 只接受 mode/port/model，结果每端口最多一项且有 model_name。未注册时报 ConfigError，无命中返回 []。
 - connect 接受 DeviceInfo/list/None；非空列表取首项。model 与 target 互斥。未带型号目标先配对探测。
 - scan/connect 先回收旧会话；disconnect 不清空最近 model_name。
-- 门面 `forge.received` 只发布带非空 raw_data 的 Message；LINE 保留结束符。raw_sent 是实际写入的 bytes，两者均不带型号/端口。结构化订阅用 `spec.received`，不改变原始日志契约。
+- 门面 `forge.received` 只发布带非空 raw_data 的 Message；LINE 保留结束符。`raw_sent` 是驱动确认接受的 bytes；新增 `frames_received` 为独立的完整帧批次观察，不改变前两者的语义。结构化订阅用 `spec.received`。
 - add_done_callback 成功闭包在 Qt 主线程投递；发送默认总期限 3 秒，失败/超时不调成功闭包。result() 读取结果或重抛错误；CommandCall.terminal_result() 可取得包含部分数据的失败消息。
 - MULTI 默认为 LEGACY；STRICT 必须达到 count/until，IDLE 至少一帧后空闲成功。Message.complete/completion_reason 表示完整性与完成原因。
 
@@ -130,5 +162,4 @@ SerialHandler、DeviceFinder(profile)、DeviceProfile 保持兼容入口，不�
 扫描总预算和每型号预算在管理器 RuntimeConfig；open/activity 及连接队列/重连策略在型号 runtime。
 完整说明见[扫描与连接](advanced/scan-connect.md)和[声明模式](advanced/declarations.md)。
 
-
-通用字节扩展、独立分帧工厂、恢复策略及限时清理关闭见[字节协议与受控关闭](advanced/byte-protocols.md)。
+完整用法见[原始字节、混合协议与安全收尾](advanced/byte-protocols.md)。

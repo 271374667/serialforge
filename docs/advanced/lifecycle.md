@@ -1,6 +1,6 @@
 # 生命周期与重连
 
-> 基线 commit: `fd434c7`（2026-11-02）
+> 基线 commit: `9684d42`（2026-11-05）
 
 > 正常的通信像开店：早晨开门营业、白天招待客人、晚上打烊锁门；意外断线就像遭遇断电，关键在于电来了之后能不能自己爬起来。
 
@@ -29,6 +29,10 @@ SerialForge 在这方面做了严格的双重防护：
    ```
 
 `disconnect()` 会等待后台回收；清理失败时会抛异常，调用方应处理失败，不能假定一次退出请求必然完成物理资源回收。
+
+普通断开会取消业务调用并回收串口。若设备还要求先收停止、退订或断开命令，再关闭端口，使用[受控清理关闭](byte-protocols.md#controlled-close)：清理命令由应用提供，GUI 使用 `close_async()`。
+
+窗口关闭通常由 GUI 主线程处理；`disconnect()` 会等待资源回收，因此复杂项目可改用 `close_async(ClosePlan(...))`，避免界面跟着串口驱动一起“思考人生”。异步关闭完成后仍要检查报告：清理失败与资源未释放是两件不同的事。
 
 ## 绑定订阅在断开与重连时的行为
 
@@ -112,7 +116,7 @@ model = forge.add_device("controller",
 ### 3. 初始化序列（Init Sequence）
 有些设备在刚连上（或者断线重连恢复）时，必须先发几条握手指令进行初始化，比如 `RESET`、`SET_MODE_AUTO`。
 
-使用 `set_init_sequence` 注册后，首次连接及自动重连都会按序执行这组初始化命令，再发布 `CONNECTED`；具体业务初始化是否成功，仍应按相应命令的结果确认：
+使用 `set_init_sequence` 注册后，首次连接及默认自动重连会按序执行这组初始化命令（显式恢复策略可用 `run_init=False` 跳过恢复初始化），再发布 `CONNECTED`；具体业务初始化是否成功，仍应按相应命令的结果确认：
 
 ```python
 # 设置开机/重连后必走的初始化仪式
@@ -123,7 +127,29 @@ model.set_init_sequence([INIT_CFG, CALIBRATE])
 
 你再也不需要在每次重连的回调里手忙脚乱地重复写初始化代码了。
 
-下一步：[错误与诊断](errors.md)
+### 4. 给自动恢复画个边界
 
+没特别设置 `recovery` 时，保持现有默认策略。新策略按型号配置：
 
-通用字节扩展、独立分帧工厂、恢复策略及限时清理关闭见[字节协议与受控关闭](byte-protocols.md)。
+```python
+from serialforge.advanced import RecoveryPolicy, RuntimeConfig
+
+runtime = RuntimeConfig(
+    recovery=RecoveryPolicy(
+        mode="original_port",
+        total_timeout_s=8.0,
+        max_attempts=4,
+        verify_identity=True,
+        run_init=False,
+    )
+)
+model = forge.add_device(
+    "controller", baudrates=[115200], probe=PING, runtime=runtime
+)
+```
+
+`enabled=False` 表示断线就停下，不自动找回。`original_port` 只回原来的 COM；`identity` 则继续按设备身份发现。总时间窗和尝试次数是两道不同的门槛：四次尝试可能几百毫秒就用完，也可能被较长退避拖很久，所以不要把它们当同一个设置。显式策略默认重新核对型号探针，只有确认身份后才回到 `CONNECTED`；`run_init` 决定恢复时是否重跑型号初始化。关闭或切换设备时，恢复等待和探测会一起取消。
+
+普通 bytes 与 `ByteRequest` 不会被自动重放。按钮按一次就开阀的命令，不应该因为串口抖了一下又偷偷开第二次；只有已有文本声明明确标记为幂等，并启用安全重试，才会沿用重试规则。
+
+下一步：[错误与诊断](errors.md)。需要完整的 `RecoveryPolicy`、`ClosePlan` 参数和界面异步收尾代码，见[原始字节、混合协议与安全收尾](byte-protocols.md)。

@@ -1,6 +1,6 @@
 # 术语表
 
-> 基线 commit: `fd434c7`（2026-11-02）
+> 基线 commit: `9684d42`（2026-11-05）
 
 这页是“看不懂就跳过来”的地方。正文里第一次出现的硬件、协议和库内名词，大部分都能在
 这里找到一句人话解释。不需要从头背，遇到再查。
@@ -86,7 +86,7 @@ SerialForge 把这些策略收在 `FramingConfig` 里。
 ### 结束符 / CRLF {: #terminator }
 
 `\r\n` 就是 CRLF（回车 + 换行）。很多设备只认带结束符的请求，就像寄信要贴邮票。
-SerialForge 默认发送时补 `\r\n`，你声明请求文本时不用自己写。
+SerialForge 的文本接口默认发送时补 `\r\n`，你声明请求文本时不用自己写。直接传 bytes 时每个字节由应用负责，包括是否加结束符。
 
 ### 回显 {: #echo }
 
@@ -257,10 +257,12 @@ Qt 的发布订阅机制：信号发出，槽函数被调用。SerialForge 的 `
 `params` 用来填请求里的占位符，比如 `Read {channel}` 里的 `channel`；它会被发到设备。
 `context` 是给自己看的便签，比如 `{"row": 7}`，不会上线，也不会参与匹配。
 
-### received / raw_sent {: #signals }
+### received / raw_sent / frames_received {: #signals }
 
 `forge.received` 发出携带非空 `raw_data` 的 Message，适合做原始字节滚动日志；解析后的命令结果可从调用句柄、闭包或声明信号取得。
-`raw_sent` 是实际写进串口的字节，适合排查“到底发出去了什么”。
+`raw_sent` 是串口驱动确认接受的字节，适合排查“软件交给驱动的到底是什么”；它不证明设备已收到。`frames_received` 是完整帧批次观察，能包含合法空帧，适合混合二进制协议。
+
+二进制请求使用 `ByteRequest`；应用自定义帧边界时实现 `ByteFramer` 并通过 `FramingConfig.factory` 注入。完整示例见[字节协议指南](../advanced/byte-protocols.md)。
 
 ### Spec.received {: #spec-received }
 

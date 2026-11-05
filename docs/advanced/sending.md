@@ -1,6 +1,6 @@
 # 发送、回调与取消
 
-> 基线 commit: `fd434c7`（2026-11-02）
+> 基线 commit: `9684d42`（2026-11-05）
 
 本页的 `model` 是 `forge.add_device(...)` 返回的型号；命令在首次扫描/连接前装配。
 
@@ -134,6 +134,30 @@ forge.send_async(DUMP_DATA, timeout_s=5.0)
 
 ---
 
+## 文本之外：这次发送不想被“修饰”
+
+文本接口很贴心：按型号编码字符串，还会照原规则处理结束符。可如果协议字节里正好有 `0xFF`，或者 NUL、CR、LF 都是内容，这份贴心就像帮你把快递拆开重新折好。直接发送 `bytes`，每个字节原样交给共享调度器：
+
+```python
+packet = b"WRITE\x00\xff\r\n"
+message = forge.send_sync(packet)
+
+assert message.sent == packet
+assert message.ok                  # 驱动接受了请求
+assert not message.complete        # 设备还没有作出协议确认
+```
+
+这里不会查型号中的命令表，不会编码或补结束符。也不能越过正在等待响应的独占事务。异步用法还是原来的调用句柄：
+
+```python
+call = forge.send_async(packet, timeout_s=3.0)
+call.add_done_callback(lambda message: log_tx(message.sent))
+```
+
+`raw_sent` 只说明串口驱动确认接受的字节；部分写入可能分几次观察。驱动超时但没告诉库接受量时，库不会猜。即便发送成功，设备是否收到或执行仍得由你声明一个真正的回复条件。更多示例见[字节协议指南](byte-protocols.md)。
+
+---
+
 ## 优雅的设计：为什么“失败不执行回调”？
 
 很多初学者会疑惑：为什么设备超时没回话的时候，`add_done_callback` 挂的回调函数压根没动静？库是不是假死了？
@@ -152,7 +176,7 @@ def on_done(msg):
 在 SerialForge 里，**`add_done_callback` 承诺只为成功的结果上菜**。只要闭包跑起来了，你就可以确定数据是新鲜有效的，直接写业务逻辑。
 
 ### 那么失败去哪里看？
-如果你需要感知失败，有两种常见模式：
+成功回调只负责报喜。失败、取消，以及“命令成功但主线程晚到、闭包过期”后的收尾，仍要看调用句柄：
 
 1. **非阻塞查看结果或异常**：
    调用句柄的 `call.result()` 会如实重抛当时的异常：
@@ -165,23 +189,35 @@ def on_done(msg):
        print("原来失败是因为:", err.status, err)
    ```
 
-2. **配合界面的定时器做超时提示**：
+2. **用定时器消费所有终态，按钮才不会一直“正在执行”**：
    ```python
+   # QTimer 从宿主自己的 QtCore 导入，例如 PySide6.QtCore。
+   # CommandExecutionError 从 serialforge.errors 导入。
    def send_with_feedback(self):
        self.btn.setEnabled(False)
-       self.status.setText("正在执行...")
-       
-       call = self.forge.send_async(RESET_DEV, timeout_s=4.0)
-       
-       # 成功回调
-       def on_success(msg):
-           self.status.setText("执行成功！")
-           self.btn.setEnabled(True)
-       call.add_done_callback(on_success)
-       
-       # 利用 QTimer 挂一个稍大一点的界面兜底检查
-       QTimer.singleShot(4200, lambda: self.btn.setEnabled(True) if not call.done else None)
+       self.pending_call = self.forge.send_async(RESET_DEV, timeout_s=4.0)
+       self.pending_timer = QTimer(self)
+       self.pending_timer.setInterval(20)
+
+       def finish():
+           if not self.pending_call.done:
+               return
+           self.pending_timer.stop()
+           try:
+               message = self.pending_call.result()
+           except CommandExecutionError as error:
+               self.status.setText(f"执行失败: {error}")
+           else:
+               self.status.setText(f"执行成功: {message.data}")
+           finally:
+               self.btn.setEnabled(True)
+               self.pending_timer.deleteLater()
+
+       self.pending_timer.timeout.connect(finish)
+       self.pending_timer.start()
    ```
+
+   这个示例假定界面一次只允许一个这样的操作。不要用 `if not call.done` 决定是否恢复按钮：主线程晚到时，调用可能早已 `done=True`，成功闭包却没有执行。定时器看到任何终态都要收尾。关闭本身也能复用这套思路，见[异步受控关闭](byte-protocols.md#controlled-close)。
 
 3. **关闭窗口时的收尾**：
    如果用户关掉了某个对话框，而之前发出的指令还在等待中，直接调用 `call.cancel()` 即可。库会取消这次等待并抑制后续可能迟到的回调，绝不会出现“窗口都关了，突然蹦出个弹窗报错”的滑稽局面。

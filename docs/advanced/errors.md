@@ -1,5 +1,7 @@
 # 错误与诊断
 
+> 基线 commit: `9684d42`（2026-11-05）
+
 > 报错不是库在乱发脾气，而是一份清晰的“案发现场调查勘验单”。
 
 在工业现场排查上位机通信问题，最怕的不是报错，而是“死得不明不白”——界面没有任何动静，控制台也静悄悄的，只留你一个人对着无响应的按钮陷入哲学沉思。
@@ -15,14 +17,16 @@ SerialForge 的异常体系设计遵循一条铁律：**带着充足的现场物
 ```text
 SerialForgeError
 ├── ConfigError                 # 配置参数非法（例如：探针正则匹配了发出的文本，或没建 Qt 实例）
-├── CommandError                # 命令声明不合法（例如：自定义解析器抛出类型异常）
-└── CommandExecutionError       # 运行时指令执行失败（最常见的案发现场）
-    ├── CommandTimeoutError     # 超时：在规定期限内没有等到预期回包
-    ├── CommandCancelledError   # 取消：被显式调用 call.cancel() 或窗口关闭打断
-    ├── CommandBusyError        # 线路正忙：上一条独占命令还没走完
-    ├── CommandDisconnectedError# 掉线：发送过程中物理串口意外断开
-    ├── CommandParseError       # 解析失败：收到了回复，但数据无法转成目标类型
-    └── DeviceCommandError      # 设备报错：匹配到了声明中的 error_pattern 错误帧
+├── FramingError                # 接收定界或插件发生致命错误
+│   └── RecoverableFramingError # 插件已重同步的坏帧，接收可继续
+└── CommandError                # 命令声明或调用方式不合法
+    └── CommandExecutionError   # 运行时调用失败，携带完整终态 Message
+        ├── CommandTimeoutError     # 调用/排队/响应/写入预算耗尽
+        ├── CommandCancelledError   # 显式取消或关闭时取消
+        ├── CommandBusyError        # 队列或流式关联容量限制
+        ├── CommandDisconnectedError# 传输不可用或已断开
+        ├── CommandParseError       # 匹配、解析或字节分帧失败
+        └── DeviceCommandError      # 声明的 error_pattern 匹配设备错误
 ```
 
 ---
@@ -40,17 +44,42 @@ try:
     forge.send_sync(SET_VOLTAGE, params={"val": 5.0}, context={"channel": 3})
 except CommandTimeoutError as err:
     print(f"指令超时！状态码: {err.status}")
-    print(f"当时尝试发出的完整字节: {err.sent}")
-    print(f"超时前已经收到的半截帧: {err.raw_frames}")
+    print(f"终态时已知被驱动接受的字节: {err.sent}")
+    print(f"结束前保存的原始帧: {err.raw_frames}")
     print(f"附带的业务上下文便签: {err.context}")  # {'channel': 3}
 except CommandExecutionError as err:
-    print(f"其他执行失败: {err.error_message}")
+    print(f"其他执行失败: {err.result.error_message}")
 ```
 
 看看这些字段：
-- **`err.sent`**：真真切切从串口写出去的字节（含结束符）。可以一眼看出占位符有没有替换错、大小写对不对。
+- **`err.sent`**：终态时已知被驱动接受的字节（文本通常含结束符，bytes 保持原样）。可以一眼看出占位符有没有替换错、大小写对不对。
 - **`err.raw_frames`**：硬件在超时前到底吐出了什么东西。很多时候你会发现：“原来硬件根本不是没回，而是回了一句看不懂的乱码或者报文格式变了”。
 - **`err.context`**：你随指令传进去的业务标签。在复杂界面里，靠它就能精准锁定是哪个表格单元格或者哪个通道触发了故障。
+
+---
+
+## 字节协议也要保留“现场原件”
+
+`ByteRequest` 失败后仍使用同一套调用异常。不要只留下字符串“超时了”，把失败的 `Message` 也读出来：
+
+```python
+from serialforge.errors import CommandExecutionError
+
+try:
+    message = call.result()  # 先通过 call.done 确认已经结束
+except CommandExecutionError as error:
+    message = error.result
+    print("结束原因:", message.completion_reason)
+    print("已知接受字节:", message.sent.hex(" "))
+    print("原始帧:", message.raw_frames)
+    print("部分解析值:", message.data)
+```
+
+也可以在 `call.done` 后用 `terminal_result()`，它会返回同一份终态消息而不重抛执行错误。空值成功可以是 `data=[b""]`；完全无响应则没有原始帧。插件报告半帧超时时，`RecoverableFramingError.raw_data` 中的残片会保留到当前字节调用的失败结果里。
+
+`RecoverableFramingError` 表示应用插件已经重同步，接收可以继续；其他插件异常包装为 `FramingError`，结束该传输会话并按恢复策略处理。它们还会进入后台错误入口，便于发现不是某次调用独有的问题。`framing_errors`、`dropped_frames`、`rejected_commands` 三个统计分别记录分帧错误、完整帧观察队列丢弃和 BUSY 拒绝；有计数，就不必只靠猜。
+
+关闭失败另看 `message.data[0]` 中的 `CloseReport`：`released=True` 说明资源已释放，但可能仍有清理命令失败；`released=False` 表示资源仍在回收，应用应保留门面。完整流程见[字节协议与安全收尾](byte-protocols.md#controlled-close)。
 
 ---
 
@@ -80,7 +109,7 @@ except Exception as err:
 1. **看日志视窗中的 `received` 信号**：
    设备到底有没有把字节发过来？如果连一个字节都没有，去查硬件供电、TX/RX 接反了没有、波特率是不是设错了。
 2. **看 `raw_sent` 信号**：
-   上位机发出去的字节到底长什么样？末尾有没有带下位机要求的换行符（`\r\n` 还是单纯的 `\n`）？
+   串口驱动确认接受了哪些字节？文本接口是否加了期望的结束符，或二进制命令是否原样保留控制字节？这说明驱动接受情况，不等同设备确认。
 3. **打印 `call.result()` 抛出的异常**：
    查看 `err.raw_frames`。设备可能回话了，但是格式是 `VAL:42`，而你的正则写成了 `VAL=\d+`，正则对不上号。
 4. **开启文件日志（`LogConfig`）**：

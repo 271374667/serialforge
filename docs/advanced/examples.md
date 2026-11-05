@@ -1,10 +1,10 @@
 # 完整示例
 
-> 基线 commit: `fd434c7`（2026-11-02）
+> 基线 commit: `9684d42`（2026-11-05）
 
 先选与你项目最接近的示例运行，再对照代码接入自己的设备。
 
-所有示例都依赖仓库自带的虚拟串口设备引擎（`examples/virtual_device.py`），在任何电脑上拉下代码就能直接跑，完全不需要真实硬件。
+这些示例使用仓库自带的虚拟设备或内存后端，安装项目开发环境后即可运行，完全不需要真实硬件。
 
 在真实硬件项目里，只要把代码里的 `VID_PID`、`BAUD_RATE` 和命令正则换成你自己设备的实际规约即可。
 
@@ -18,6 +18,7 @@
 | `examples/advanced/auto_connect.py` | 扫描参数（VID/PID 过滤、`FIRST_MATCH` 先到先得）与三种连接入口 | 需要自动化寻机、即插即用的现场测试工具 |
 | `examples/advanced/quick_start.py` | 五种对话模式全家福（单收、多收、流式、主动上报、无回复） | 协议复杂、同时包含采集与控制的设备 |
 | `examples/advanced/multi_models.py` | 两个型号共享 READ?，配对扫描并切换命令集 | 多型号设备接入 |
+| `examples/advanced/mixed_protocol.py` | 一个连接里混用文本命令、长度二进制帧、零长度载荷与受控关闭 | 开发或测试混合协议插件 |
 | `examples/advanced/interactive.py` | 带实时命令提示符的交互式控制台控制终端 | 需要在控制台里手动敲指令排错的场景 |
 
 用 `uv` 可以一键启动它们：
@@ -27,7 +28,10 @@ uv run python examples/advanced/async_callbacks.py
 uv run python examples/advanced/auto_connect.py
 uv run python examples/advanced/quick_start.py
 uv run python examples/advanced/interactive.py
+uv run python examples/advanced/mixed_protocol.py
 ```
+
+`mixed_protocol.py` 用内存假设备展示完整流程，不会扫描或打开真实 COM 口。它自带的 `MixedFramer` 只认演示协议：`@长度:` 开头的是二进制载荷，`!` 是无行尾完整帧，其余文本按行切分。接入时请把这些格式换成设备手册规定的内容。逐步改造方法见[原始字节、混合协议与安全收尾](byte-protocols.md)；示例源码位于仓库的 `examples/advanced/mixed_protocol.py`。
 
 ---
 
@@ -174,6 +178,31 @@ serialforge> stop
 
 ```python title="examples/advanced/interactive.py"
 --8<-- "examples/advanced/interactive.py"
+```
+
+## 5. 混合协议：文字里夹着一袋原始字节 {: #mixed-protocol }
+
+`mixed_protocol.py` 把几件事放在一条连接里演示：已有文本命令继续发送、载荷按长度提取、空值也有完整回复、通知不抢事务，最后执行共享预算的清理批次。
+
+```powershell
+uv run python examples/advanced/mixed_protocol.py
+```
+
+你会看到类似下面的输出（帧批次可能因线程调度拆成几次交付，帧内容与顺序保持）：
+
+```text
+文本兼容: [VersionInfo(version='1.02')]
+精确载荷: [b'\r\n\x00\xff', b''] 完整: True
+完整帧: (b'Software version 1.02', b'NOTE', b'@4:\r\n\x00\xff', b'@0:', b'!')
+资源释放: True
+```
+
+第一份值里含 CR/LF/NUL/非法 UTF-8，第二份值长度是零。它们都没有被字符串清洗误伤。`NOTE` 和 `!` 也仍可观察，只有 `@` 开头的值帧被请求收集。协议、分帧器和虚拟设备都在示例里；库源码不认识这些合成命令。
+
+完整源码：
+
+```python title="examples/advanced/mixed_protocol.py"
+--8<-- "examples/advanced/mixed_protocol.py"
 ```
 
 遇到具体的方法签名或参数默认值，随时翻阅 [API 参考](../api.md)。

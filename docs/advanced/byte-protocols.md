@@ -1,160 +1,300 @@
-# 字节协议、恢复与受控关闭
+# 原始字节、混合协议与安全收尾
 
-> 基线 commit: `a90875e` 后续（2026-11-05，S4）
+> 基线 commit: `9684d42`（2026-11-05）
 
-`send_sync` / `send_async` 继续使用原端口、队列和调用对象。文本声明照常编码并追加原有终止符；直接传 `bytes` 则逐字节发送，空字节、CR/LF、NUL、非法 UTF-8 都不做转换。
+> 串口助手里，一串十六进制字节看起来只是 `00 FF 0D 0A`。可一旦交给文本接口，CRLF 可能被改写，`FF` 可能变成替代字符，还可能平白多出一截结束符。设备未必喜欢这份热心。
+
+本页从最简单的原样发送开始，再逐步接上完整帧、混合文本/二进制事务、分帧插件，最后收好断线重连和窗口关闭。下面发送片段假定 `forge` 已连接；注册型号、配置分帧与恢复策略的片段则放在首次连接前执行。GUI 先创建自己的 Qt 应用；纯脚本可用 `SerialForge(application="core")`。
+
+## 先认路，再上高速
+
+| 你要处理的情况 | 用哪个入口 |
+| --- | --- |
+| 文本命令，字符串编码和结束符照常处理 | `Spec` / `DeviceModel.add(...)` |
+| 原样写一串字节，不等协议回复 | `forge.send_sync(bytes)` 或 `send_async(bytes)` |
+| 按完整字节帧匹配、解析、收集设备回复 | `advanced.ByteRequest` |
+| 文本和按声明长度提取的二进制帧混在一条串流 | `advanced.ByteFramer` 工厂 |
+| 断线时指定重连策略，退出前发应用自定义清理命令 | `RecoveryPolicy` / `ClosePlan` |
+
+下面先只发送，再增加回复条件；已有型号和文本 Spec 不必迁移。文中的 `show_written`、`is_notification`、`update_telemetry` 是应用自己的显示或分类函数，按需替换。
+
+## 第一步：把字节原样送出去
+
+文本命令继续走熟悉的路：声明里的字符串按型号 `encoding` 编码，发送规则照常处理结束符。只有协议明确要求你负责每一个字节时，才直接传 `bytes`：
 
 ```python
-text = forge.send_sync(model.VERSION)  # 现有文本行为与声明身份保持
-written = forge.send_sync(b"\x00\xff\r\n")
-assert written.sent == b"\x00\xff\r\n"
-assert written.ok and not written.complete  # 驱动接受，尚无设备确认
+payload = b"\x00\xff\r\n"  # NUL、非法 UTF-8、CR、LF 都是载荷
+message = forge.send_sync(payload)
+
+assert message.ok               # 驱动接受了发送
+assert not message.complete     # 这不代表设备已经确认收到
+assert message.sent == payload  # 不解码、不 strip、不加行尾
 ```
 
-排队提交由返回的 `CommandCall` 表示；`raw_sent` 只报告驱动明确接受的字节，部分写入按偏移补齐。`Message.sent` 保存终态时已知接受的前缀。驱动抛出写超时而没有返回接受量时，不推测已经发送了多少。取消可能与驱动完成竞态，终态之后驱动才确认的字节仍经 `raw_sent` 观察；本地取消不表示设备回滚。
+这条路不会查命令注册表，也不会替你加结束符。设备要 `CRLF`，就把 `b"\r\n"` 写进 bytes；设备不要，就别加。
 
-## 请求级字节事务
+如果十六进制来自输入框，可先用 `bytes.fromhex("00 FF 0D 0A")` 转成 bytes。直接发字符串 `"00 FF"`，设备收到的会是字符 `0`、`0`、空格、`F`、`F`；它没有义务替人类脑补十六进制。
+
+GUI 不想在按钮槽里等串口时，用同一个异步入口：
+
+```python
+call = forge.send_async(payload)
+call.add_done_callback(lambda message: show_written(message.sent))
+```
+
+`send_async` 默认 3 秒期限，文本用法不变。`raw_sent` 只报告驱动明确接受的字节；驱动分段接受时，它可能分几次发出。它不是“设备已执行”的回执，USB 驱动的缓冲也不等于数据已经从物理 TX 脚发完。提交用返回的 `CommandCall` 表示，设备确认则要等符合协议的响应。
+
+部分写入会从确认过的位置继续；驱动返回 0、写超时或断线时，调用进入失败终态。`Message.sent` 保存当时已知被驱动接受的前缀。若取消正好撞上驱动完成，随后到达的 `raw_sent` 观察仍可能表明驱动接受了字节；本地取消不能让设备把已经收到的命令当作没发生。
+
+## 第二步：从字节流里认出完整帧 {: #byte-framer }
+
+串口没有“消息边界”这根线。设备可以把一帧拆成好几次 `read()`，也可以把三帧粘在一次 `read()` 里。SerialForge 已经有 `LINE`、`DELIMITED`、`LENGTH_PREFIX` 和 `SILENCE_GAP` 四种常规定界；它们的默认行为保持原样。
+
+如果协议一边发文字、一边按长度塞二进制值，或有一条不带行尾的特殊回复，就在首次连接前配置分帧工厂。下面沿用仓库演示的规则：`@4:` 后面精确跟 4 个载荷字节，`@0:` 表示空值，`!` 是一条完整的无行尾响应，其余文本按行结束。
+
+```python
+from serialforge import SerialForge, Spec
+from serialforge.advanced import FramingConfig
+
+# 仓库里的可运行演示插件；自己的项目请换成本地协议实现。
+from examples.advanced.mixed_protocol import MixedFramer
+
+forge = SerialForge(application="core")
+VERSION = Spec("Version", r"Software version (?P<version>\d+\.\d+)")
+model = forge.add_device(
+    "controller",
+    baudrates=[115200],
+    probe=VERSION,
+    framing=FramingConfig(factory=MixedFramer),
+)
+```
+
+工厂每次遇到新连接、探测尝试或接收线程，都会创建一份新解析状态。不要把同一个已经开始工作的 framer 实例塞进两个会话里；那样半截报文也会跟着串门。
+
+插件实现 `advanced.ByteFramer` 这三个方法。下面只展示接口形状；真正注册的是上一段导入的完整实现，别把三个省略号当解析器寄给设备：
+
+```python
+class MixedFramer:
+    def __init__(self, config: FramingConfig) -> None:
+        ...
+
+    def feed(self, data: bytes) -> list[bytes]:
+        ...
+
+    def flush(self) -> list[bytes]:
+        ...
+
+    def reset(self) -> None:
+        ...
+```
+
+`feed()` 要保留半帧，并一次交出所有已完成帧；`flush()` 会在没有新字节时定期调用，方便给卡在半路的报文计时；`reset()` 则在会话边界清空残留。解析器应先读完整的长度头，再按声明长度提取载荷。长度为零可以是合法空值，不能和“还没收完整”混为一谈。载荷中间的 CR/LF 也是数据，不能因为它看起来很像标点就提前断句。
+
+分帧器要遵守 `max_buffer_bytes` 和 `max_frame_length`，解析计算也必须有界。错误分两种：
+
+- 插件已经重新找到边界时，抛 `serialforge.errors.RecoverableFramingError(message, raw_data)`。当前字节事务失败并保留残片，接收线程继续听下一帧。
+- 插件抛出其他异常时，库将其作为致命分帧错误结束本次会话，再按恢复策略处理。探测阶段仍按候选失败跳过。
+
+即使你写了一个需要按长度分帧的协议，也不必把它伪装成 `SILENCE_GAP`。安静一会儿只能说明线路停顿了，不能替设备数清楚载荷长度。
+
+上面的 `MixedFramer` 由仓库示例提供，不是库内置的设备协议。完整实现、运行命令与输出见[混合协议示例](examples.md#mixed-protocol)。自建插件只需满足 `ByteFramer` 协议，无需继承特定基类。
+
+## 第三步：按完整字节帧等回复
+
+若请求和回复都不是普通文本，不要注册一个临时 Spec、改写已密封型号，或先用 `errors="replace"` 把证据擦掉再尝试解码。沿用上一节的 `MixedFramer`，用 `ByteRequest[T]` 把本次事务的规矩放在调用旁边。下面发给演示虚拟设备；真实设备请替换请求和匹配规则：
 
 ```python
 from serialforge.advanced import ByteRequest
 
-request = ByteRequest(
-    b"read\x00\xff",
+read_value = ByteRequest(
+    request=b"read\x00\xff",            # 与演示虚拟设备的请求一致
     accept=lambda raw: raw.startswith(b"@"),
-    parser=lambda raw: raw.split(b":", 1)[1],
+    parser=lambda raw: raw.partition(b":")[2],
     count=2,
-    response_timeout_s=0.5,
-    queue_timeout_s=1.0,
+    response_timeout_s=0.8,
+    queue_timeout_s=0.5,
 )
-reply = forge.send_sync(request, wait_timeout_s=2.0, context={"page": "values"})
-assert reply.complete
-# 两个完整帧即使分别解析为空 bytes，也会得到 [b"", b""]，不是无响应。
+message = forge.send_sync(read_value, wait_timeout_s=2.0)
+
+assert message.complete
+assert message.data == [b"\r\n\x00\xff", b""]
+value = message.data[0]       # bytes；不会偷偷变成 str
+frame = message.raw_frames[0] # b"@4:\r\n\x00\xff"
 ```
 
-`ByteRequest[T]` 从 `advanced` 导入，不注册、不临时修改密封的 `DeviceModel`。`accept`、`parser` 与 `until` 接收完整原始字节，运行在后台接收链路，不经过替换式解码；必须有界，不能读写串口、等待其他调用或操作 UI。省略 parser 时返回原帧。回调抛异常会以 `PARSE_ERROR` 结束当前调用，保留原帧、部分值与原因。
+`accept` 和 `parser` 收到的是分帧器交出的完整 `bytes`。没提供 `parser` 时，解析结果就是原始帧本身。`accept`、`parser`、`until` 都运行在后台接收链路，不应访问界面、等待其他任务或再次操作串口；把它们当成一小段快速的纯解析代码。
 
-完成条件为 count 或 `until(tuple_of_original_frames)`，二者任一满足即成功。省略二者时，至少一帧匹配后按 silence_s 静默完成。显式目标未达到而先静默则是 `IDLE_TIMEOUT`，保留部分响应。`silence_s=None` 禁用静默，此时必须指定 count/until。总协议期限先到仍是失败，不把持续回复误判完整成功。
+上面的调用需要两帧。演示设备会夹进一条 `NOTE` 和一个 `!`，但只有 `@` 开头的值帧会被这次事务认领。型号即使已经密封，也能直接执行这个请求，不需要重新注册命令。
 
-| 预算 | 起算点 | 终态原因 |
-| --- | --- | --- |
-| send_async.timeout_s / send_sync.wait_timeout_s（默认 3 秒） | 提交，覆盖排队、写入与响应 | DEADLINE |
-| ByteRequest.queue_timeout_s（可选） | 提交，只约束未开始写入的排队 | QUEUE_TIMEOUT |
-| ByteRequest.response_timeout_s | 完整请求被驱动接受后 | TOTAL_TIMEOUT |
-| ByteRequest.silence_s | 最后一条匹配帧 | IDLE 或 IDLE_TIMEOUT |
-| SerialConfig.write_timeout_s | 单次驱动写入 | WRITE_TIMEOUT |
+### 一条请求收集多帧
 
-调用期限仍是总上限；要让协议享有完整预算，应用应给调用期限留足排队与写入空间。初始化、探测、恢复还有各自显式预算。无关通知不更新匹配静默时钟。字节事务单在途独占，普通发送不能越过它。收集受 max_frames/max_response_bytes 限制，超限为可解释的失败。
-
-超时、取消与解析失败会启用 `RuntimeConfig.post_timeout_drain_s` 隔离窗；窗内帧仍可观察，但不交给下一事务。无关联号的协议无法可靠区分任意晚到的旧回复，应用需选择足够隔离时长，必要时重新连接。新连接使用全新分帧状态。
-
-## 分帧插件
-
-`FramingConfig(factory=MyFramer)` 的工厂接收当前配置，每次连接读取线程、清理读取线程及每次探测尝试都新建一个实例。插件实现公共 `advanced.ByteFramer`：
+另一种常见文本响应会先发多条 `VALUE:`，最后用 `END` 报到齐；此例假定设备手册采用这种回复。让 `accept` 认出回复，再用 `count`、`until` 或匹配帧静默来决定什么时候收工：
 
 ```python
-class MyFramer:
-    def __init__(self, config: FramingConfig) -> None: ...
-    def feed(self, data: bytes) -> list[bytes]: ...
-    def flush(self) -> list[bytes]: ...
-    def reset(self) -> None: ...
+reply = ByteRequest(
+    request=b"READ ALL",
+    accept=lambda raw: raw.startswith(b"VALUE:") or raw == b"END",
+    parser=lambda raw: raw,
+    until=lambda frames: frames[-1] == b"END",
+    silence_s=0.25,
+    response_timeout_s=2.0,
+)
+message = forge.send_sync(reply, wait_timeout_s=3.0)
 ```
 
-`feed` 可以输出零帧或多帧，保留半帧；`flush` 在无新字节时也周期执行，负责半帧超时。`reset` 清空状态。实现须执行 config.max_buffer_bytes/max_frame_length，并在错误后恢复可用边界。长度字段必须先完整读到，再按字节长度取载荷；载荷里的换行不是边界。空载荷完整帧与半载荷超时必须分开处理。特殊无行尾完整响应应由插件显式识别。
+收到 `END` 就成功；如果只收到两条 `VALUE`，接着安静下来，调用以 `IDLE_TIMEOUT` 失败，但部分帧仍保存在结果中。`count` 和 `until` 任一满足就能成功，不必把两张签到表都填满。省略二者时，至少收到一条匹配帧后，匹配帧之间安静 `silence_s` 即成功。`silence_s=None` 会关闭静默完成，因此必须另设 `count` 或 `until`。
 
-坏帧恢复后抛 `errors.RecoverableFramingError(message, raw_data)`：字节调用以 PARSE_ERROR 结束并保存残片；接收继续，错误也可从 check_errors 读取，stats().framing_errors 增加。其他插件异常包装为 FramingError，结束当前传输会话，并按恢复策略处理。探测中的分帧失败只跳过候选。工厂异常同样包装。库限制输入批量、输出帧长度和输出总量；插件自身必须有界，库不会强制终止任意 Python 代码。
+空值不是无响应：例如长度头声明零字节并正常结束，插件交出完整帧，`parser` 可以返回 `b""`，成功结果里会有 `[b""]`。反之，如果只有半个长度头或半个载荷，插件超时并报告残片；如果一帧都没收到，`raw_frames` 则为空。区分无响应、空值和半帧，要一起看 `status`、`complete`、`completion_reason` 与 `raw_frames`，别只问 `bool(data)`。
 
-不传 factory 时，LINE / DELIMITED / LENGTH_PREFIX / SILENCE_GAP 保持原有默认。静默定界适用于协议自身以静默结束的字节，不代替混合协议的长度解析。
+字节事务和普通发送共用端口所有权、队列和取消机制。单在途事务是独占的，后续普通发送排队等候。只有 `accept` 认领的帧会重置回复静默时钟；夹进来的通知照常进入长期观察，不会让请求一直“再等一下”。
 
-## 原始接收与完整帧观察
+### 解析失败时，也有结果可查
 
-`received` 保持非空原始接收契约：内置 LINE 为保留行尾的非空完整行，其他模式及自定义插件为非空 read 字节。`frames_received` 新增主线程完整帧批次信号，参数为 `tuple[bytes, ...]`，包含合法空帧；正常连接中的匹配回复、通知、未知帧各观察一次，事务汇总不会再次触发它。关闭清理的回复通过 CloseReport 获取，关闭后旧会话尚未发射的完整帧通知作废。
+`accept` / `parser` / `until` 抛出异常会让当前请求以 `PARSE_ERROR` 结束。已经收到的原始帧、部分值、发送字节和 `context` 都保留，不会只剩一句“解析失败”。
+
+```python
+from serialforge.errors import CommandExecutionError
+
+try:
+    message = forge.send_sync(read_value, wait_timeout_s=2.0)
+except CommandExecutionError as error:
+    message = error.result
+    print(message.completion_reason, message.raw_frames, message.data)
+```
+
+字节请求没有临时 Spec，所以结果的 `spec` 为 `None`。应用用 `context` 或自己保存的调用对象关联业务即可。收集默认最多 256 帧、262144 字节，空帧也计入限额；需要调整时显式设置 `max_frames` / `max_response_bytes`，超限会失败并保留当时现场。
+
+## 几个钟，各自管一段路
+
+串口超时最容易变成一锅粥。下面每个预算都有自己的起点：
+
+| 设置 | 从哪里开始计时 | 管什么 |
+| --- | --- | --- |
+| `send_async(timeout_s=3.0)` | 调用提交时 | 默认总期限，覆盖排队、写入和响应 |
+| `send_sync(wait_timeout_s=3.0)` | 调用提交时 | 同步调用的总等待期限 |
+| `ByteRequest.queue_timeout_s` | 调用提交时 | 可选排队期限，只管还没开始写的请求 |
+| `ByteRequest.response_timeout_s` | 请求完整写入后 | 协议响应总期限 |
+| `ByteRequest.silence_s` | 最后一条匹配帧后 | 匹配帧静默完成条件 |
+| `SerialConfig.write_timeout_s` | 每次驱动写入时 | 单次驱动阻塞上限 |
+
+`ByteRequest` 的协议总预算默认 4 秒，调用总期限仍默认 3 秒；要用足更长的协议预算，调用时记得一起放宽。总调用期限仍是总上限；如果调用期限只有 3 秒，就不能指望排了 2.8 秒队后再独享完整 4 秒协议预算。把总期限留够，或明确调大调用期限。独占请求超时后，`post_timeout_drain_s` 会隔离可能的迟到回复。协议没有关联编号时，任意久以后到达的回复无法被库可靠辨认为旧回复；需要更长隔离时长或重新连接。
+
+## 回复与通知：两份名单，不要双重点名
+
+普通 `forge.received` 面向原始 RX 观察：只发非空原始数据；默认 LINE 保留完整行及行尾。新的 `forge.frames_received` 面向已经分好的完整帧，主线程收到批次 `tuple[bytes, ...]`，允许其中有合法空帧：
 
 ```python
 def on_frames(batch: tuple[bytes, ...]) -> None:
     for raw in batch:
         if is_notification(raw):
-            consume_notification(raw)
+            update_telemetry(raw)
 
 forge.frames_received.connect(on_frames)
 ```
 
-每次调用的 Message 是请求结果视图，长期观察是全帧视图。应用从长期观察分发通知，从调用对象消费回复，避免再把结果中的帧广播成第二份事件。主线程堵塞时完整帧队列按 event_queue_high_water 丢弃最旧帧，stats().dropped_frames 可见；不要依赖 GUI 观察做有保证的数据存储。队列过载产生 BUSY 调用终态和 rejected_commands 计数，后台错误溢出也有计数。旧 received/raw_sent 的观察语义保持。
+一条完整帧只进这个长期观察一次，即使它同时是事务回复也一样。事务自己的回复另从 `message.raw_frames` 和 `message.data` 读取；不要再把事务结果广播一遍当作通知。关闭清理阶段收到的回复放在关闭报告里。门面信号和成功回调在 Qt 主线程交付，应用仍须运行 Qt 事件循环。
 
-## 恢复策略
+如果主线程忙到观察队列装满，库会丢弃最旧帧，`forge.stats().dropped_frames` 会记数。因此这个信号适合刷新界面、分发业务通知，不是保证无损的协议存档。队列请求被过载拒绝时，调用会以 `BUSY` 结束，`rejected_commands` 会记数。错误队列溢出的数量可从 `dropped_background_errors` 查看。
+
+## 恢复时，要不要回原来的设备？
+
+不设置 `recovery` 时，保留现有默认恢复行为。若应用有明确策略，把 `RecoveryPolicy` 放进型号的 `RuntimeConfig`，并在型号注册时交给 `DeviceModel`：
 
 ```python
 from serialforge.advanced import RecoveryPolicy, RuntimeConfig
 
-disabled = RuntimeConfig(recovery=RecoveryPolicy(enabled=False))
-bounded = RuntimeConfig(recovery=RecoveryPolicy(
-    mode="original_port", total_timeout_s=8.0, max_attempts=4,
-    verify_identity=True, run_init=False,
-))
-# 在 DeviceModel 注册时传 runtime=disabled 或 bounded；首次使用后不能修改。
+runtime = RuntimeConfig(
+    recovery=RecoveryPolicy(
+        enabled=True,
+        mode="original_port",
+        total_timeout_s=8.0,
+        max_attempts=4,
+        verify_identity=True,
+        run_init=False,
+    )
+)
+model = forge.add_device(
+    "controller", baudrates=[115200], probe=VERSION, runtime=runtime
+)
 ```
 
-recovery=None 保留原恢复默认。original_port 不沿用设备身份去其他 COM；identity 沿用原身份发现策略。显式策略默认重新验证型号 probe 后才恢复 CONNECTED，run_init 控制恢复时的初始化。总窗口与次数分别约束，次数未设置则沿用 reconnect_max_attempts。关闭/切换会立即取消恢复等待和探测；迟到 open 只回收，不启动接收或初始化。
+`enabled=False` 表示断线后不自动恢复；`original_port` 只尝试原 COM，`identity` 沿用身份发现策略。总时间窗和尝试次数分别生效，不能拿次数冒充时间窗。`total_timeout_s=None` 不额外限制总窗，`max_attempts=None` 沿用型号 runtime 的 `reconnect_max_attempts`。显式策略默认在恢复后重新验证型号 probe；`run_init` 控制恢复时是否执行型号初始化序列。连接关闭或切换会取消等待与探测，迟到打开的句柄只会被回收。
 
-ByteRequest 和普通 bytes 永不自动重放。旧文本仅在 resend_idempotent=True 且声明 idempotent=True 时沿用安全重放。应用控制初始化内容；不安全写入不能因重连自动重试，调用失败也不等于设备没有执行。
+普通 bytes 和 `ByteRequest` 绝不会自动重放，因为库不知道它们是不是“再按一次就扣两次钱”的写入。文本命令只有在 `resend_idempotent=True` 且声明 `idempotent=True` 时，才遵循已有的安全重试规则。
 
-## 受控关闭与所有终态收尾
+## 关程序前，先收尾再松手 {: #controlled-close }
+
+`disconnect()` 仍然提供兼容的立即取消关闭。若要先取消业务，再发送由应用指定的安全收尾命令，使用 `ClosePlan`：
 
 ```python
-from serialforge.advanced import ClosePlan
+from serialforge.advanced import ByteRequest, ClosePlan
 
-call = forge.close_async(ClosePlan(
-    cleanup=(b"application-defined-cleanup",),
-    timeout_s=2.0, cleanup_timeout_s=0.4,
-))
+# 假定设备手册要求下列命令；bytes中的结束符也由应用负责。
+plan = ClosePlan(
+    cleanup=(
+        ByteRequest(
+            b"STOP\r\n",
+            accept=lambda raw: raw == b"STOPPED",
+            count=1,
+        ),
+        b"DISCONNECT\r\n",
+    ),
+    timeout_s=2.0,
+    cleanup_timeout_s=0.5,
+)
 ```
 
-调用立刻拒绝新业务，取消全部正常调用和成功闭包，反复中断正常读写覆盖 Windows 提交竞态。正常 I/O 停止后清空旧输入/取消输出，原连接 worker 使用同一调度器执行清理；清理可用 ByteRequest 等完整应答。整个批次共享 cleanup_timeout_s，且受总期限约束。清理期间新业务仍被拒绝，不会在清理每条命令时重新计算完整关闭时限。
+顺序是：拒绝新业务、取消排队与在途调用、打断正常读写、在同一通讯调度器上运行清理批次，最后回收线程和串口。整批命令共享半秒清理预算；不是每条命令都另送一只新沙漏。库不知道 `STOP` 或 `DISCONNECT` 是什么，内容完全由应用提供，也不会自动重放不安全写入。
 
-close_sync/close_async 都返回 Message[CloseReport]，后者通过原 CommandCall 保存。成功表示资源释放且清理无失败；清理失败可伴随 released=True，预算耗尽且仍有资源则 released=False。失败仍从调用对象/异常读取，报告位于 `terminal_result().data[0]`，各清理结果在 cleanup_results 中。未释放的线程、句柄和端口租约继续被保留回收，不能销毁持有它们的门面；驱动永不返回时库不会假报释放或 terminate。
+### GUI 里异步关门
 
-重复关闭共享正在执行或已释放的结果。上一次报告未释放时可再次调用 close_async 检查实际回收；显式重新 connect/scan 需有已确认释放的关闭结果。disconnect 保留原立即取消与兼容等待行为，不执行应用清理。
-
-成功闭包仍只在成功且期限内执行，不承担失败或最终收尾。GUI 应保留门面和调用对象，用宿主绑定的 QtCore.QTimer 观察 done；取消、失败及主线程延迟导致闭包过期后也要收尾：
+窗口线程不必堵在门口等。异步发起关闭，轮询调用句柄的终态，无论成功、清理失败、取消还是期限到，都把应用状态收好：
 
 ```python
-from PySide6.QtCore import QTimer  # 替换为宿主自己的 Qt 绑定
+from PySide6.QtCore import QTimer  # 换成宿主正在使用的 Qt 绑定
 from serialforge.errors import CommandExecutionError
 
-def watch_terminal(call, finish):
-    timer = QTimer(forge)
-    timer.setInterval(20)
-    def poll():
-        if not call.done:
-            return
-        timer.stop()
-        try:
-            result = call.result()
-        except CommandExecutionError as error:
-            result = error.result
-        finally:
-            timer.deleteLater()
-        finish(result)  # 成功/失败/取消/回调过期都恢复应用状态
-    timer.timeout.connect(poll)
-    timer.start()
-    return timer
+close_call = forge.close_async(plan)
+close_timer = QTimer(forge)
+close_timer.setInterval(20)
 
-# app 保存这个 timer，直到 poll 收尾。不要只注册成功回调。
-watcher = watch_terminal(call, on_close_terminal)
+def check_close() -> None:
+    if not close_call.done:
+        return
+    close_timer.stop()
+    try:
+        message = close_call.result()
+    except CommandExecutionError as error:
+        message = error.result  # 失败也能读 CloseReport 与清理结果
+    report = message.data[0]
+    try:
+        if report.released:
+            finish_window_close(report)  # 应用函数：释放UI/展示清理失败信息
+        else:
+            show_close_error(report.error_message)  # 保留forge，待资源回收
+    finally:
+        close_timer.deleteLater()
+
+close_timer.timeout.connect(check_close)
+close_timer.start()
 ```
 
-## BT Lab 适配边界
+上例的 `finish_window_close` / `show_close_error` 是应用自己的界面逻辑，`close_call`、`close_timer` 和 `forge` 应由窗口或控制器保留。没有清理命令时，也可以直接 `forge.close_async()`。
 
-不需要访问内部线程或注册表。应用在自身模块提供 U985/U987 分帧工厂及 `decode_frame(raw) -> BLEFrame`，把原 request 封装为：
+`report.released` 只在线程、句柄和租约确实释放时为真。若为假，库会保留资源继续回收，不会为了给按钮一个好看的绿色勾号就谎报已经关闭。清理失败也可能同时 `released=True`，请检查 `report.error_message` 与 `report.cleanup_results`。`close_sync(plan)` 使用同一报告，但会阻塞调用它的线程，GUI 主线程请选 `close_async`。
 
-```python
-def request(command_bytes, accept, timeout, silence=0.3):
-    rule = ByteRequest(command_bytes,
-        accept=lambda raw: accept(decode_frame(raw)), parser=decode_frame,
-        response_timeout_s=timeout, silence_s=silence, queue_timeout_s=queue_budget)
-    return tuple(forge.send_sync(rule,
-        wait_timeout_s=queue_budget + write_budget + timeout).data)
+重复调用 `close_async` 会复用正在进行或已经报告释放的关闭调用；若上次 `released=False`，可稍后再次发起关闭检查实际回收。确认释放后才能显式 `connect/scan` 开启新会话。`close_call.cancel()` 会中止清理并抑制成功闭包，但资源回收仍会继续。
+
+`CommandCall.add_done_callback()` 仍只为成功结果工作，且只在期限内执行。如果界面可能先关，别只注册成功闭包；要么像上面一样观察 `done/result()`，要么确保应用妥善保留关闭调用，直到报告被消费。
+
+## BT Lab 的后续接法
+
+U985/U987 的具体头格式、长度字段和 `BLEFrame` 仍留在 BT Lab。后续适配时，把应用自己的 framer 工厂交给 `FramingConfig`，用同一 `decode_frame(raw)` 在 `ByteRequest.accept/parser` 中做匹配和解释，再从 `frames_received` 分发通知。现有 `request(command_bytes, accept, timeout, silence)` 可以对应成一个 `ByteRequest`，`send(bytes)` 则走直接字节发送；扫描、订阅恢复与业务清理继续由 BT Lab 决定。
+
+完整混合协议示例可以这样运行：
+
+```powershell
+uv run python examples/advanced/mixed_protocol.py
 ```
 
-适配层 send 使用普通 bytes，同队列完成后返回；on_frame 从 frames_received 处理分类后的通知。BLE 错误帧可纳入 accept 后由应用检查，保留现有 BLECommandError。端口恢复、初始化、关闭清理内容及 DUT/扫描/订阅代次由 BT Lab 决定。本仓库未修改 BT Lab，也未实际执行宿主集成。
-
-可运行的文本兼容及混合协议示例：`uv run python examples/advanced/mixed_protocol.py`。其中插件展示每个长度边界、零长度、非法 UTF-8、无行尾响应和错误恢复；测试还对每个分片边界与故障执行验收。软件通过不代表 Windows 10、物理拔插、睡眠唤醒、TX/RX 回环、DTR/RTS 脉冲或 U985/U987 真机已验收。
+它使用内存假设备，不需要找 COM 口、接跳线或说服实验室里最贵的设备配合演示。此示例和三绑定软件测试不能代替 Windows 10、U985/U987 真机、物理 TX/RX 回环、拔插、睡眠唤醒或 DTR/RTS 脉冲验收。
