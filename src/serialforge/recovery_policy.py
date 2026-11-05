@@ -8,6 +8,9 @@ from typing import Literal
 
 from serialforge.errors import ConfigError
 
+# bool is deliberately rejected as an attempt count.
+# pylint: disable=unidiomatic-typecheck
+
 
 @dataclass(frozen=True)
 class RecoveryPolicy:
@@ -33,7 +36,15 @@ class RecoveryPolicy:
         """Reject invalid recovery boundaries."""
         if self.mode not in ("original_port", "identity"):
             raise ConfigError("invalid recovery mode")
-        if self.total_timeout_s is not None and (not math.isfinite(self.total_timeout_s) or self.total_timeout_s <= 0):
+        if self.total_timeout_s is not None and (
+            type(self.total_timeout_s) not in (int, float)
+            or not math.isfinite(self.total_timeout_s)
+            or self.total_timeout_s <= 0
+        ):
             raise ConfigError("recovery window must be finite positive seconds")
-        if self.max_attempts is not None and (type(self.max_attempts) is not int or self.max_attempts <= 0):
-            raise ConfigError("recovery max_attempts must be a positive integer")
+        if self.max_attempts is not None and (
+            type(self.max_attempts) is not int or self.max_attempts <= 0
+        ):
+            raise ConfigError(
+                "recovery max_attempts must be a positive integer"
+            )

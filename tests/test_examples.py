@@ -67,6 +67,7 @@ def run_example(
         "advanced/async_callbacks.py",
         "advanced/multi_completion.py",
         "advanced/multi_models.py",
+        "advanced/mixed_protocol.py",
     ],
 )
 def test_examples_run_without_hardware(name: str) -> None:

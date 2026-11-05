@@ -129,3 +129,6 @@ Spec 可在模块级、Qt 应用创建前声明；首次访问 received 需已�
 SerialHandler、DeviceFinder(profile)、DeviceProfile 保持兼容入口，不接入隐式型号模式。
 扫描总预算和每型号预算在管理器 RuntimeConfig；open/activity 及连接队列/重连策略在型号 runtime。
 完整说明见[扫描与连接](advanced/scan-connect.md)和[声明模式](advanced/declarations.md)。
+
+
+通用字节扩展、独立分帧工厂、恢复策略及限时清理关闭见[字节协议与受控关闭](advanced/byte-protocols.md)。

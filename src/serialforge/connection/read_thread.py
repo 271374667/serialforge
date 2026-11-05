@@ -15,6 +15,9 @@ from serialforge.transport import FrameSplitter
 
 # The read loop reports frames to its owning facade through private hooks.
 # pylint: disable=protected-access
+# Bounded draining, idle flush and recovery each need their own stop checks;
+# catch plugin exceptions at this thread boundary and report them as failures.
+# pylint: disable=too-many-nested-blocks,too-many-branches,broad-exception-caught
 
 if TYPE_CHECKING:
     from serialforge.connection.handler_core import HandlerCore
@@ -79,7 +82,11 @@ class ReadThread(QThread):
                     self._handler._framing_failed(exc)
         except Exception as exc:
             if not self._stop.is_set():
-                self.failure = exc if isinstance(exc, (OSError, FramingError)) else FramingError(str(exc))
+                self.failure = (
+                    exc
+                    if isinstance(exc, (OSError, FramingError))
+                    else FramingError(str(exc))
+                )
                 if isinstance(self.failure, FramingError):
                     self._handler._framing_failed(self.failure)
 

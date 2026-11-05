@@ -12,7 +12,12 @@ from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connection_worker import ConnectionWorker
 from serialforge.diagnostics import TrafficLogger
 from serialforge.enums import CommandStatus, ConnectionState, SendRoute
-from serialforge.errors import CommandError, ConfigError, FramingError, SerialForgeError
+from serialforge.errors import (
+    CommandError,
+    ConfigError,
+    FramingError,
+    SerialForgeError,
+)
 from serialforge.models import (
     CommandResult,
     CommandSpec,
@@ -215,7 +220,9 @@ class HandlerCore(QObject):
                 and self._startup_cancel.is_set()
             ):
                 raise SerialForgeError("connection attempt was cancelled")
-            if worker is not None and worker.isRunning():
+            if worker is not None and (
+                worker.isRunning() or not worker.resources_released
+            ):
                 raise SerialForgeError(
                     "previous connection worker is still running"
                 )

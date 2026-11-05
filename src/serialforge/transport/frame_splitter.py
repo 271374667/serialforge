@@ -47,8 +47,11 @@ class FrameSplitter:
         """Validate plugin output and preserve recoverable error semantics."""
         assert self._plugin is not None
         try:
-            frames = (self._plugin.flush() if data is None
-                      else self._plugin.feed(data))
+            frames = (
+                self._plugin.flush()
+                if data is None
+                else self._plugin.feed(data)
+            )
             if not isinstance(frames, list):
                 raise TypeError("framer must return list[bytes]")
             total = 0
@@ -58,7 +61,9 @@ class FrameSplitter:
                 self.limit_frame(frame)
                 total += max(1, len(frame))
                 if total > self._config.max_buffer_bytes:
-                    raise FramingError("framer output exceeded max_buffer_bytes")
+                    raise FramingError(
+                        "framer output exceeded max_buffer_bytes"
+                    )
             return frames
         except RecoverableFramingError:
             raise

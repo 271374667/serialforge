@@ -124,3 +124,6 @@ model.set_init_sequence([INIT_CFG, CALIBRATE])
 你再也不需要在每次重连的回调里手忙脚乱地重复写初始化代码了。
 
 下一步：[错误与诊断](errors.md)
+
+
+通用字节扩展、独立分帧工厂、恢复策略及限时清理关闭见[字节协议与受控关闭](byte-protocols.md)。

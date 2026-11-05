@@ -11,6 +11,9 @@ from serialforge.errors import ConfigError
 
 T = TypeVar("T")
 
+# One frozen request holds independent limits; exact int checks reject bools.
+# pylint: disable=too-many-instance-attributes,unidiomatic-typecheck
+
 
 @dataclass(frozen=True, eq=False)
 class ByteRequest(Generic[T]):
@@ -48,17 +51,34 @@ class ByteRequest(Generic[T]):
     def __post_init__(self) -> None:
         """Validate finite budgets and bounded collection before submission."""
         if not isinstance(self.request, bytes) or not callable(self.accept):
-            raise ConfigError("ByteRequest requires bytes and an accept predicate")
+            raise ConfigError(
+                "ByteRequest requires bytes and an accept predicate"
+            )
         if self.parser is not None and not callable(self.parser):
             raise ConfigError("parser must be callable")
         if self.until is not None and not callable(self.until):
             raise ConfigError("until must be callable")
-        for value in (self.response_timeout_s, self.silence_s, self.queue_timeout_s):
-            if value is not None and (not math.isfinite(value) or value <= 0):
-                raise ConfigError("byte budgets must be finite positive seconds")
-        if self.count is not None and (type(self.count) is not int or self.count <= 0):
+        for value in (
+            self.response_timeout_s,
+            self.silence_s,
+            self.queue_timeout_s,
+        ):
+            if value is not None and (
+                type(value) not in (int, float)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ConfigError(
+                    "byte budgets must be finite positive seconds"
+                )
+        if self.count is not None and (
+            type(self.count) is not int or self.count <= 0
+        ):
             raise ConfigError("count must be a positive integer")
-        if self.max_frames <= 0 or self.max_response_bytes <= 0:
+        if any(
+            type(limit) is not int or limit <= 0
+            for limit in (self.max_frames, self.max_response_bytes)
+        ):
             raise ConfigError("byte response limits must be positive")
         if self.silence_s is None and self.count is None and self.until is None:
             raise ConfigError("ByteRequest requires a completion condition")

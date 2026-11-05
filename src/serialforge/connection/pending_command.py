@@ -39,5 +39,10 @@ class PendingCommand:
     completion_due: CompletionReason | None = None
     internal: bool = False
 
+    @property
+    def terminal(self) -> bool:
+        """Read completion that another thread may change during driver I/O."""
+        return self.finished
+
 
 __all__ = ["PendingCommand"]

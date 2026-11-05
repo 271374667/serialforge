@@ -40,7 +40,12 @@ class SerialTransport:
 
     def write(self, data: bytes) -> int:
         """Write bytes and return the accepted byte count."""
-        return cast(int, self._require_connection().write(data))
+        try:
+            return cast(int, self._require_connection().write(data))
+        except serial.SerialTimeoutException as exc:
+            raise TimeoutError(
+                "serial driver write timeout; accepted byte count is unknown"
+            ) from exc
 
     def close(self) -> None:
         """Close the connection if it is open."""

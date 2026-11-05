@@ -16,6 +16,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from serialforge.byte_framer import ByteFramer
+from serialforge.byte_request import ByteRequest
+from serialforge.close_plan import ClosePlan
+from serialforge.close_report import CloseReport
 from serialforge.enums import (
     Checksum,
     CommandPriority,
@@ -30,10 +34,6 @@ from serialforge.enums import (
     TimeoutPolicy,
 )
 from serialforge.errors import ConfigError
-from serialforge.byte_framer import ByteFramer
-from serialforge.byte_request import ByteRequest
-from serialforge.close_plan import ClosePlan
-from serialforge.close_report import CloseReport
 from serialforge.recovery_policy import RecoveryPolicy
 
 if TYPE_CHECKING:
@@ -277,6 +277,10 @@ class RuntimeConfig:
         """Validate runtime limits and timeout ranges."""
         # Independent queue, connection and discovery budgets are one schema.
         # pylint: disable=too-many-branches
+        if self.recovery is not None and not isinstance(
+            self.recovery, RecoveryPolicy
+        ):
+            raise ConfigError("recovery must be RecoveryPolicy or None")
         if self.min_command_interval_s < 0:
             raise ConfigError("min_command_interval_s cannot be negative")
         if self.queue_limit <= 0 or self.event_queue_high_water <= 0:
@@ -340,6 +344,9 @@ class HandlerStats:
         rto_s: Current response timeout estimate in seconds, if available.
         dropped_events: Number discarded by event backpressure.
         dropped_traffic_lines: Number discarded by the file traffic cap.
+        framing_errors: Recoverable or fatal receive parser failures.
+        dropped_frames: Complete frames discarded by main-thread backpressure.
+        rejected_commands: BUSY terminal results from queue/stream overload.
     """
 
     srtt_s: float | None = None

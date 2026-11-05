@@ -84,3 +84,6 @@ model = forge.add_device("controller",
 SerialForge 在匹配命令前会自动帮你筛除物理回音，保护上层逻辑的干净。
 
 下一步：[生命周期与重连](lifecycle.md)
+
+
+通用字节扩展、独立分帧工厂、恢复策略及限时清理关闭见[字节协议与受控关闭](byte-protocols.md)。

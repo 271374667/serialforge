@@ -16,8 +16,8 @@ from serialforge.advanced import (
     RuntimeConfig,
     SerialConfig,
 )
-from serialforge.connection.read_thread import ReadThread
 from serialforge.connection.command_call import CommandCall
+from serialforge.connection.read_thread import ReadThread
 from serialforge.discovery import DeviceFinder
 from serialforge.discovery.port_scanner import PortScanner
 from serialforge.enums import (
@@ -29,8 +29,8 @@ from serialforge.enums import (
     SendRoute,
 )
 from serialforge.errors import PortNotFoundError, SerialForgeError
-from serialforge.models import CommandResult, CommandSpec, DeviceInfo
 from serialforge.message import Message
+from serialforge.models import CommandResult, CommandSpec, DeviceInfo
 from serialforge.protocols import TransportProtocol
 
 # pylint: disable=no-name-in-module
@@ -39,6 +39,9 @@ from serialforge.transport import BackendSwitch, PortOptions, PortRegistry
 
 # The worker coordinates the facade's private state across Qt threads.
 # pylint: disable=protected-access,too-many-instance-attributes
+# One existing worker owns opening, recovery and cleanup; state must remain
+# shared. Driver/plugin exceptions at thread boundaries are always reported.
+# pylint: disable=too-many-public-methods,too-many-branches,broad-exception-caught
 
 if TYPE_CHECKING:
     from serialforge.connection.handler_core import HandlerCore
@@ -51,6 +54,9 @@ class ConnectionWorker(QThread):
         """Create a stopped worker for one explicit connection session."""
         super().__init__()
         self._handler: HandlerCore = handler
+        runtime = handler._profile.runtime
+        assert isinstance(runtime, RuntimeConfig)
+        self._runtime: RuntimeConfig = runtime
         self._target: DeviceInfo | None = target
         self._stop: threading.Event = threading.Event()
         self._io_failed: threading.Event = threading.Event()
@@ -75,13 +81,21 @@ class ConnectionWorker(QThread):
         self._recovering: bool = False
         self._opening_done: threading.Event = threading.Event()
         self._opening_done.set()
+        self._open_resources: list[threading.Event] = []
         self._lease: object | None = None
         self._probe_resources: list[threading.Event] = []
 
     @property
     def resources_released(self) -> bool:
         """Report real reclamation, including abandoned late-open helpers."""
-        return self._opening_done.is_set() and all(event.is_set() for event in self._probe_resources) and self._port is None and self._transport is None and self._reader is None
+        return (
+            self._opening_done.is_set()
+            and all(event.is_set() for event in self._open_resources)
+            and all(event.is_set() for event in self._probe_resources)
+            and self._port is None
+            and self._transport is None
+            and self._reader is None
+        )
 
     def request_close(self, plan: ClosePlan, deadline: float) -> None:
         """Cancel business before allowing the worker to run bounded cleanup."""
@@ -99,7 +113,10 @@ class ConnectionWorker(QThread):
     def cancel_close_io(self) -> None:
         """Repeat normal-I/O cancellation without poisoning cleanup writes."""
         with self._io_lock:
-            if self._cleanup_started.is_set() and time.monotonic() < self._cleanup_deadline:
+            if (
+                self._cleanup_started.is_set()
+                and time.monotonic() < self._cleanup_deadline
+            ):
                 return
             reader = self._reader
             if reader is not None and not self._cleanup_started.is_set():
@@ -114,7 +131,10 @@ class ConnectionWorker(QThread):
 
     def recovery_expired(self) -> bool:
         """Test the total recovery deadline independently of retry counts."""
-        return self._recovery_deadline is not None and time.monotonic() >= self._recovery_deadline
+        return (
+            self._recovery_deadline is not None
+            and time.monotonic() >= self._recovery_deadline
+        )
 
     @property
     def port(self) -> str | None:
@@ -169,7 +189,9 @@ class ConnectionWorker(QThread):
         if initial:
             self._connection_error = payload
         self._handler._report_error(payload)
-        self._handler._transition(ConnectionState.FAILED if initial else ConnectionState.RECONNECTING)
+        self._handler._transition(
+            ConnectionState.FAILED if initial else ConnectionState.RECONNECTING
+        )
         return initial
 
     def finish_connection(self) -> None:
@@ -221,16 +243,26 @@ class ConnectionWorker(QThread):
         attempts = 0
         first = True
         try:
-            while not self._stop.is_set() and not self._close_requested.is_set():
+            while (
+                not self._stop.is_set() and not self._close_requested.is_set()
+            ):
                 if self.recovery_expired():
                     self._handler._transition(ConnectionState.FAILED)
                     break
                 try:
                     device = self.resolve_target(reconnect=not first)
-                    if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
+                    if (
+                        self._stop.is_set()
+                        or self._close_requested.is_set()
+                        or self.recovery_expired()
+                    ):
                         break
                     self.open_device(device)
-                    if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
+                    if (
+                        self._stop.is_set()
+                        or self._close_requested.is_set()
+                        or self.recovery_expired()
+                    ):
                         break
                     self.run_connected()
                     first = False
@@ -240,11 +272,30 @@ class ConnectionWorker(QThread):
                 # A worker failure must reach the blocked caller as an error,
                 # including exceptions raised by application probe predicates.
                 except Exception as exc:  # pylint: disable=broad-exception-caught
-                    if not self._stop.is_set() and not self._close_requested.is_set():
+                    if (
+                        not self._stop.is_set()
+                        and not self._close_requested.is_set()
+                    ):
                         if self.report_failure(exc):
                             return
                         first = False
                 finally:
+                    if (
+                        not first
+                        and not self._recovering
+                        and not self._stop.is_set()
+                        and not self._close_requested.is_set()
+                    ):
+                        attempts = 0
+                        self._recovering = True
+                        policy = runtime.recovery
+                        if (
+                            policy is not None
+                            and policy.total_timeout_s is not None
+                        ):
+                            self._recovery_deadline = (
+                                time.monotonic() + policy.total_timeout_s
+                            )
                     self.close_transport()
                 if self._stop.is_set() or self._close_requested.is_set():
                     break
@@ -252,17 +303,13 @@ class ConnectionWorker(QThread):
                 if policy is not None and not policy.enabled:
                     self._handler._transition(ConnectionState.FAILED)
                     break
-                if not self._recovering:
-                    self._recovering = True
-                    attempts = 0
-                    if policy is not None and policy.total_timeout_s is not None:
-                        self._recovery_deadline = time.monotonic() + policy.total_timeout_s
                 attempts += 1
-                limit = policy.max_attempts if policy is not None and policy.max_attempts is not None else runtime.reconnect_max_attempts
-                if (
-                    limit is not None
-                    and attempts > limit
-                ):
+                limit = (
+                    policy.max_attempts
+                    if policy is not None and policy.max_attempts is not None
+                    else runtime.reconnect_max_attempts
+                )
+                if limit is not None and attempts > limit:
                     self._handler._transition(ConnectionState.FAILED)
                     return
                 delay = min(
@@ -270,10 +317,17 @@ class ConnectionWorker(QThread):
                     runtime.reconnect_max_s,
                 )
                 if self._recovery_deadline is not None:
-                    delay = min(delay, max(0.0, self._recovery_deadline - time.monotonic()))
+                    delay = min(
+                        delay,
+                        max(0.0, self._recovery_deadline - time.monotonic()),
+                    )
                 self._close_requested.wait(delay * random.uniform(0.9, 1.0))
         finally:
-            if self.recovery_expired() and not self._stop.is_set() and not self._close_requested.is_set():
+            if (
+                self.recovery_expired()
+                and not self._stop.is_set()
+                and not self._close_requested.is_set()
+            ):
                 self._handler._transition(ConnectionState.FAILED)
             self.finish_connection()
 
@@ -281,7 +335,7 @@ class ConnectionWorker(QThread):
         """Resolve an explicit target or ask discovery for a matching device."""
         if reconnect and self._device is not None:
             previous = self._device
-            policy = self._handler._profile.runtime.recovery
+            policy = self._runtime.recovery
             if policy is not None and policy.mode == "original_port":
                 return previous
             candidates = PortScanner(
@@ -315,7 +369,15 @@ class ConnectionWorker(QThread):
             remaining = self._recovery_deadline - time.monotonic()
             if remaining <= 0:
                 raise SerialForgeError("recovery window exhausted")
-            profile = replace(profile, runtime=replace(profile.runtime, probe_total_timeout_s=min(profile.runtime.probe_total_timeout_s, remaining)))
+            profile = replace(
+                profile,
+                runtime=replace(
+                    self._runtime,
+                    probe_total_timeout_s=min(
+                        self._runtime.probe_total_timeout_s, remaining
+                    ),
+                ),
+            )
         finder = DeviceFinder(profile)
         finder._preserve_cancel = True
         finder._raw_received = self._handler.raw_received.emit
@@ -354,8 +416,14 @@ class ConnectionWorker(QThread):
             transport.set_buffer_size(serial_config.rx_buffer_size)
         settle = serial_config.settle_time_s
         if self._recovery_deadline is not None:
-            settle = min(settle, max(0.0, self._recovery_deadline - time.monotonic()))
-        if self._close_requested.wait(settle) or self._stop.is_set() or self.recovery_expired():
+            settle = min(
+                settle, max(0.0, self._recovery_deadline - time.monotonic())
+            )
+        if (
+            self._close_requested.wait(settle)
+            or self._stop.is_set()
+            or self.recovery_expired()
+        ):
             return
         framing = profile.framing or FramingConfig(
             mode=FramingMode.LINE,
@@ -371,7 +439,13 @@ class ConnectionWorker(QThread):
         self._reader = reader
         reader.start()
 
-    def open_handle(self, device: DeviceInfo, config: SerialConfig, baudrate: int, lease: object) -> TransportProtocol:
+    def open_handle(
+        self,
+        device: DeviceInfo,
+        config: SerialConfig,
+        baudrate: int,
+        lease: object,
+    ) -> TransportProtocol:
         """Bound driver open and reclaim a late handle without activating it."""
         backend = BackendSwitch.current()
         opened: list[TransportProtocol] = []
@@ -381,10 +455,18 @@ class ConnectionWorker(QThread):
         abandoned = False
         finished = threading.Event()
         self._opening_done = finished
+        self._open_resources = [
+            event for event in self._open_resources if not event.is_set()
+        ]
+        self._open_resources.append(finished)
 
         def open_port() -> None:
             try:
-                opened.append(backend.open(device.port, PortOptions.build(config, baudrate)))
+                opened.append(
+                    backend.open(
+                        device.port, PortOptions.build(config, baudrate)
+                    )
+                )
             except Exception as exc:
                 errors.append(exc)
             with lock:
@@ -402,18 +484,29 @@ class ConnectionWorker(QThread):
                 PortRegistry.release(device.port, lease)
             finished.set()
 
-        threading.Thread(target=open_port, name=f"serialforge-connect-open-{device.port}", daemon=True).start()
-        end = time.monotonic() + self._handler._profile.runtime.probe_open_timeout_s
+        threading.Thread(
+            target=open_port,
+            name=f"serialforge-connect-open-{device.port}",
+            daemon=True,
+        ).start()
+        end = time.monotonic() + self._runtime.probe_open_timeout_s
         if self._recovery_deadline is not None:
             end = min(end, self._recovery_deadline)
-        while not ready.is_set() and not self._stop.is_set() and not self._close_requested.is_set() and time.monotonic() < end:
+        while (
+            not ready.is_set()
+            and not self._stop.is_set()
+            and not self._close_requested.is_set()
+            and time.monotonic() < end
+        ):
             ready.wait(0.005)
         with lock:
             abandoned = not ready.is_set()
         if abandoned:
             self._port = None
             self._lease = None
-            raise SerialForgeError("serial open cancelled or exceeded its budget; late handle will be reclaimed")
+            raise SerialForgeError(
+                "serial open cancelled/timed out; late handle remains owned"
+            )
         if errors:
             raise errors[0]
         return opened[0]
@@ -421,10 +514,21 @@ class ConnectionWorker(QThread):
     def run_connected(self) -> None:
         """Run initialization, publish state, and pump until loss or stop."""
         profile = self._handler._profile
-        policy = profile.runtime.recovery
-        if self._recovering and policy is not None and policy.verify_identity and not self.check_heartbeat():
-            raise SerialForgeError("recovered device failed identity verification")
-        sequence = self._handler._init_sequence if not self._recovering or policy is None or policy.run_init else ()
+        policy = self._runtime.recovery
+        if (
+            self._recovering
+            and policy is not None
+            and policy.verify_identity
+            and not self.check_heartbeat()
+        ):
+            raise SerialForgeError(
+                "recovered device failed identity verification"
+            )
+        sequence = (
+            self._handler._init_sequence
+            if not self._recovering or policy is None or policy.run_init
+            else ()
+        )
         for item in sequence:
             try:
                 result = self._run_command(item)
@@ -435,9 +539,18 @@ class ConnectionWorker(QThread):
                 self._handler._report_error(
                     SerialForgeError(f"initialization command failed: {item!r}")
                 )
-            if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired() or self._reader_failed():
+            if (
+                self._stop.is_set()
+                or self._close_requested.is_set()
+                or self.recovery_expired()
+                or self._reader_failed()
+            ):
                 break
-        if self._stop.is_set() or self._close_requested.is_set() or self.recovery_expired():
+        if (
+            self._stop.is_set()
+            or self._close_requested.is_set()
+            or self.recovery_expired()
+        ):
             return
         if self._reader_failed():
             raise SerialForgeError(
@@ -459,7 +572,11 @@ class ConnectionWorker(QThread):
         self._recovery_deadline = None
         self.finish_startup()
         last_heartbeat = time.monotonic()
-        while not self._stop.is_set() and not self._close_requested.is_set() and not self._reader_failed():
+        while (
+            not self._stop.is_set()
+            and not self._close_requested.is_set()
+            and not self._reader_failed()
+        ):
             self._handler._dispatcher.pump()
             self._handler._traffic.flush_stream_traffic()
             if (
@@ -471,7 +588,11 @@ class ConnectionWorker(QThread):
                     break
                 last_heartbeat = time.monotonic()
             self._close_requested.wait(0.005)
-        if not self._stop.is_set() and not self._close_requested.is_set() and self._reader is not None:
+        if (
+            not self._stop.is_set()
+            and not self._close_requested.is_set()
+            and self._reader is not None
+        ):
             failure = self._reader.failure
             self._handler._report_error(
                 failure or SerialForgeError("serial connection was lost")
@@ -499,9 +620,16 @@ class ConnectionWorker(QThread):
         )
         try:
             ticket = dispatcher.submit(
-                item, priority=CommandPriority.HIGH, allow_raw_text=False, _internal=True
+                item,
+                priority=CommandPriority.HIGH,
+                allow_raw_text=False,
+                _internal=True,
             )
-            while not self._stop.is_set() and not self._close_requested.is_set() and not self.recovery_expired():
+            while (
+                not self._stop.is_set()
+                and not self._close_requested.is_set()
+                and not self.recovery_expired()
+            ):
                 for result in tuple(received):
                     if result.request_id == ticket.request_id:
                         return result
@@ -564,9 +692,11 @@ class ConnectionWorker(QThread):
         dispatcher = self._handler._dispatcher
         dispatcher.set_connected(
             False,
-            user_initiated=self._stop.is_set() or self._close_requested.is_set(),
+            user_initiated=self._stop.is_set()
+            or self._close_requested.is_set(),
             reconnecting=(
-                not self._stop.is_set() and not self._close_requested.is_set()
+                not self._stop.is_set()
+                and not self._close_requested.is_set()
                 and self._handler.state is ConnectionState.RECONNECTING
             ),
         )
@@ -599,7 +729,7 @@ class ConnectionWorker(QThread):
                 PortRegistry.release(port, lease)
 
     def run_cleanup(self) -> None:
-        """Use the existing reader and dispatcher for one shared-budget batch."""
+        """Run one cleanup budget on the existing dispatcher."""
         plan = self._close_plan
         assert plan is not None
         reader = self._reader
@@ -608,17 +738,28 @@ class ConnectionWorker(QThread):
             while not reader.wait(10):
                 reader.request_stop()
                 if time.monotonic() >= self._close_deadline:
-                    self.cleanup_error = "normal read did not stop before close deadline"
+                    self.cleanup_error = (
+                        "normal read did not stop before close deadline"
+                    )
                     # Resource reclamation continues after the public result.
                     return
             self._reader = None
         with self._io_lock:
             self._cleanup_started.set()
-            self._cleanup_deadline = min(self._close_deadline, time.monotonic() + plan.cleanup_timeout_s)
+            self._cleanup_deadline = min(
+                self._close_deadline, time.monotonic() + plan.cleanup_timeout_s
+            )
         transport = self._transport
-        if not plan.cleanup or transport is None or self._stop.is_set() or time.monotonic() >= self._cleanup_deadline:
+        if (
+            not plan.cleanup
+            or transport is None
+            or self._stop.is_set()
+            or time.monotonic() >= self._cleanup_deadline
+        ):
             if plan.cleanup:
-                self.cleanup_error = "cleanup could not start on an available transport within budget"
+                self.cleanup_error = (
+                    "cleanup could not start within budget on this transport"
+                )
             return
         dispatcher = self._handler._dispatcher
         calls: list[CommandCall[object]] = []
@@ -626,20 +767,38 @@ class ConnectionWorker(QThread):
             transport.reset_output_buffer()
             transport.reset_input_buffer()
             self._io_failed.clear()
-            framing = self._handler._profile.framing or FramingConfig(terminator=self._handler._profile.terminator.encode(self._handler._profile.encoding))
+            framing = self._handler._profile.framing or FramingConfig(
+                terminator=self._handler._profile.terminator.encode(
+                    self._handler._profile.encoding
+                )
+            )
             self._reader = ReadThread(self._handler, transport, framing)
             dispatcher.begin_cleanup()
             self._reader.start()
 
-            def factory(request_id: str, spec: CommandSpec | None, route: SendRoute) -> CommandCall[object]:
-                call: CommandCall[object] = CommandCall(request_id, spec, route, context={}, timeout_s=plan.cleanup_timeout_s,
-                    deadline=self._cleanup_deadline, dispatch=lambda action: None, cancel=dispatcher.cancel_ticket)
+            def factory(
+                request_id: str, spec: CommandSpec | None, route: SendRoute
+            ) -> CommandCall[object]:
+                call: CommandCall[object] = CommandCall(
+                    request_id,
+                    spec,
+                    route,
+                    context={},
+                    timeout_s=plan.cleanup_timeout_s,
+                    deadline=self._cleanup_deadline,
+                    dispatch=lambda action: None,
+                    cancel=dispatcher.cancel_ticket,
+                )
                 calls.append(call)
                 return call
 
             for item in plan.cleanup:
                 dispatcher.submit(item, _cleanup=True, _ticket_factory=factory)
-            while not self._stop.is_set() and time.monotonic() < self._cleanup_deadline and not all(call.done for call in calls):
+            while (
+                not self._stop.is_set()
+                and time.monotonic() < self._cleanup_deadline
+                and not all(call.done for call in calls)
+            ):
                 if self._reader_failed():
                     break
                 dispatcher.pump()
@@ -650,10 +809,18 @@ class ConnectionWorker(QThread):
         finally:
             for call in calls:
                 if not call.done:
-                    dispatcher.cancel_ticket(call, CommandStatus.CANCELLED if self._stop.is_set() else CommandStatus.TIMEOUT)
+                    dispatcher.cancel_ticket(
+                        call,
+                        CommandStatus.CANCELLED
+                        if self._stop.is_set()
+                        else CommandStatus.TIMEOUT,
+                    )
                 self.cleanup_results.append(call.terminal_result())
             if any(not result.ok for result in self.cleanup_results):
-                self.cleanup_error = self.cleanup_error or "cleanup batch failed or exceeded its shared budget"
+                self.cleanup_error = (
+                    self.cleanup_error
+                    or "cleanup batch failed or exceeded its shared budget"
+                )
             dispatcher.set_connected(False, user_initiated=True)
 
 

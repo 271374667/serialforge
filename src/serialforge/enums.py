@@ -62,6 +62,8 @@ class CompletionReason(StrEnum):
     IDLE_TIMEOUT = "idle_timeout"
     TOTAL_TIMEOUT = "total_timeout"
     DEADLINE = "deadline"
+    QUEUE_TIMEOUT = "queue_timeout"
+    WRITE_TIMEOUT = "write_timeout"
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
     DISCONNECTED = "disconnected"

@@ -24,7 +24,10 @@ class FaultBackend(FakeBackend):
         self.open_entered: threading.Event = threading.Event()
         self.open_release: threading.Event = threading.Event()
 
-    def open(self, port: str, params: Mapping[str, object]) -> TransportProtocol:
+    # ty: ignore[missing-override-decorator] -- Python 3.10 runtime.
+    def open(
+        self, port: str, params: Mapping[str, object]
+    ) -> TransportProtocol:
         """Hold selected attempts until the test permits a late handle."""
         self.attempts.append(port)
         if len(self.attempts) >= self.reject_open_from:

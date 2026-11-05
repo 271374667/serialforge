@@ -4,6 +4,8 @@ from __future__ import annotations
 
 # The public facade keeps lifecycle operations and their documented overloads.
 # pylint: disable=too-many-lines
+# Lifecycle and frame observation fields are explicitly declared together.
+# pylint: disable=too-many-statements
 # The facade composes private lifecycle components; explicit field overloads
 # are the approved public API, and the retained script application is shared.
 # pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,too-many-boolean-expressions,too-many-locals,global-statement
@@ -27,8 +29,8 @@ from serialforge.advanced import (
     HandlerStats,
     RuntimeConfig,
 )
-from serialforge.connection.command_call import CommandCall
 from serialforge.connection.close_coordinator import CloseCoordinator
+from serialforge.connection.command_call import CommandCall
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connect_call import ConnectCall
 from serialforge.connection.device_model import DeviceModel
@@ -295,7 +297,9 @@ class SerialForge(QObject):
     def _track_probe_resource(self, released: threading.Event) -> None:
         """Keep late probe leases visible to bounded close orchestration."""
         with self._lock:
-            self._probe_resources = [event for event in self._probe_resources if not event.is_set()]
+            self._probe_resources = [
+                event for event in self._probe_resources if not event.is_set()
+            ]
             self._probe_resources.append(released)
 
     def _on_raw_receive(self, data: bytes) -> None:
@@ -352,7 +356,13 @@ class SerialForge(QObject):
         with self._lock:
             if self._closing:
                 return
-            limit = self._profile.runtime.event_queue_high_water if self._profile is not None else self._runtime.event_queue_high_water
+            runtime = (
+                self._profile.runtime
+                if self._profile is not None
+                else self._runtime
+            )
+            assert isinstance(runtime, RuntimeConfig)
+            limit = runtime.event_queue_high_water
             if len(self._frames) >= limit:
                 self._frames.popleft()
                 self._dropped_frames += 1
@@ -980,12 +990,17 @@ class SerialForge(QObject):
         """Permit explicit new sessions only after verified resource release."""
         coordinator = self._close_coordinator
         if coordinator is not None:
-            if not coordinator.call.done or not coordinator.call.terminal_result().data[0].released:
+            if (
+                not coordinator.call.done
+                or not coordinator.call.terminal_result().data[0].released
+            ):
                 raise ConfigError("close has not confirmed resource release")
             self._close_coordinator = None
             self._closing = False
 
-    def close_async(self, plan: ClosePlan | None = None) -> CommandCall[CloseReport]:
+    def close_async(
+        self, plan: ClosePlan | None = None
+    ) -> CommandCall[CloseReport]:
         """Refuse new work immediately and close in the background.
 
         Cleanup runs on the existing I/O worker after cancelling business.
@@ -997,7 +1012,10 @@ class SerialForge(QObject):
             raise ConfigError("plan must be ClosePlan")
         with self._lock:
             previous = self._close_coordinator
-            if previous is not None and (not previous.call.done or previous.call.terminal_result().data[0].released):
+            if previous is not None and (
+                not previous.call.done
+                or previous.call.terminal_result().data[0].released
+            ):
                 return previous.call
             self._closing = True
             self._connect_cancel.set()
@@ -1018,14 +1036,18 @@ class SerialForge(QObject):
         return coordinator.call
 
     def close_sync(self, plan: ClosePlan | None = None) -> Message[CloseReport]:
-        """Wait for bounded shutdown; GUI applications should use close_async."""
+        """Wait for bounded shutdown; GUI code should use close_async."""
         call = self.close_async(plan)
         call._done_event.wait(max(0.0, call.deadline - time.monotonic()) + 0.05)
         return call.result()
 
     @overload
     def send_async(
-        self, target: ByteRequest[T], /, *, timeout_s: float = 3.0,
+        self,
+        target: ByteRequest[T],
+        /,
+        *,
+        timeout_s: float = 3.0,
         priority: CommandPriority = CommandPriority.NORMAL,
         params: Mapping[str, object] = _EMPTY,
         context: Mapping[str, object] = _EMPTY,
@@ -1087,7 +1109,9 @@ class SerialForge(QObject):
         snapshot = _freeze_context(context)
         with self._lock:
             if self._closing:
-                raise CommandError("serial session is closing; connect again before sending")
+                raise CommandError(
+                    "serial session is closing; connect again before sending"
+                )
             core = self._require_core()
             self._submitting += 1
 
@@ -1128,7 +1152,11 @@ class SerialForge(QObject):
 
     @overload
     def send_sync(
-        self, target: ByteRequest[T], /, *, wait_timeout_s: float = 3.0,
+        self,
+        target: ByteRequest[T],
+        /,
+        *,
+        wait_timeout_s: float = 3.0,
         priority: CommandPriority = CommandPriority.NORMAL,
         params: Mapping[str, object] = _EMPTY,
         context: Mapping[str, object] = _EMPTY,
@@ -1185,7 +1213,8 @@ class SerialForge(QObject):
             target
             if isinstance(target, CommandSpec)
             else self._registry.resolve_text(target, core._profile.terminator)
-            if isinstance(target, str) else None
+            if isinstance(target, str)
+            else None
         )
         spec = resolved[0] if isinstance(resolved, tuple) else resolved
         if spec is not None and spec.mode is ResponseMode.STREAM:
@@ -1210,7 +1239,11 @@ class SerialForge(QObject):
     def stats(self) -> HandlerStats:
         """Return immutable transport and dropped-background-error counters."""
         stats = self._core.stats() if self._core else HandlerStats()
-        return replace(stats, dropped_background_errors=self._dropped_errors, dropped_frames=self._dropped_frames)
+        return replace(
+            stats,
+            dropped_background_errors=self._dropped_errors,
+            dropped_frames=self._dropped_frames,
+        )
 
     def check_errors(self) -> None:
         """Pop and raise the oldest unowned background error, if any."""

@@ -420,18 +420,37 @@ class BaudProber:
             return re.fullmatch(probe.expect, text) is not None
         return bool(probe.expect(text))
 
-    def release_probe(self, transport: TransportProtocol | None, port: str, owner: object, released: threading.Event) -> None:
-        """Retain ownership until a normal or late probe handle really closes."""
+    def release_probe(
+        self,
+        transport: TransportProtocol | None,
+        port: str,
+        owner: object,
+        released: threading.Event,
+    ) -> None:
+        """Retain ownership until the probe handle really closes."""
         try:
             if transport is not None:
                 transport.close()
         except (OSError, RuntimeError) as exc:
             if LOG_ENABLED:
                 logger.debug("probe close failed: {}", exc)
+
             def retry() -> None:
-                time.sleep(0.02)
-                self.release_probe(transport, port, owner, released)
-            threading.Thread(target=retry, name="serialforge-probe-reclaim", daemon=True).start()
+                assert transport is not None
+                while True:
+                    time.sleep(0.02)
+                    try:
+                        transport.close()
+                        break
+                    except (OSError, RuntimeError) as error:
+                        if LOG_ENABLED:
+                            logger.debug("probe reclaim failed: {}", error)
+                PortRegistry.release(port, owner)
+                released.set()
+
+            threading.Thread(
+                target=retry, name="serialforge-probe-reclaim", daemon=True
+            ).start()
             return
         PortRegistry.release(port, owner)
         released.set()
