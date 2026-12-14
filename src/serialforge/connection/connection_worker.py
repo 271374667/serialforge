@@ -9,6 +9,8 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from loguru import logger
+
 from serialforge.advanced import (
     ClosePlan,
     FramingConfig,
@@ -35,6 +37,7 @@ from serialforge.protocols import TransportProtocol
 
 # pylint: disable=no-name-in-module
 from serialforge.qt_core import Qt, QThread
+from serialforge.settings import LOG_ENABLED
 from serialforge.transport import BackendSwitch, PortOptions, PortRegistry
 
 # The worker coordinates the facade's private state across Qt threads.
@@ -118,16 +121,9 @@ class ConnectionWorker(QThread):
                 and time.monotonic() < self._cleanup_deadline
             ):
                 return
-            reader = self._reader
-            if reader is not None and not self._cleanup_started.is_set():
-                reader.request_stop()
-            transport = self._transport
-            if transport is not None:
-                try:
-                    transport.cancel_read()
-                    transport.cancel_write()
-                except (OSError, RuntimeError) as exc:
-                    self.cleanup_error = str(exc)
+            if not self._cleanup_started.is_set():
+                self._stop_reader()
+            self._cancel_transport_io(read=True, write=True)
 
     def recovery_expired(self) -> bool:
         """Test the total recovery deadline independently of retry counts."""
@@ -147,14 +143,47 @@ class ConnectionWorker(QThread):
         self._close_requested.set()
         finder = self._finder
         if finder is not None:
-            finder.cancel()
+            try:
+                finder.cancel()
+            except (OSError, RuntimeError, TypeError) as exc:
+                self._record_cancel_error("discovery cancellation", exc)
+        self._stop_reader()
+        self._cancel_transport_io(read=True, write=True)
+
+    def _record_cancel_error(
+        self, action: str, error: BaseException
+    ) -> None:
+        """Retain one shutdown failure without aborting the close sequence."""
+        if not self.cleanup_error:
+            self.cleanup_error = f"{action}: {error}"
+        if LOG_ENABLED:
+            logger.debug("{} failed during shutdown: {}", action, error)
+
+    def _stop_reader(self) -> None:
+        """Request read-loop exit, tolerating a driver cancellation failure."""
         reader = self._reader
-        if reader is not None:
+        if reader is None:
+            return
+        try:
             reader.request_stop()
+        except (OSError, RuntimeError, TypeError) as exc:
+            self._record_cancel_error("read cancellation", exc)
+
+    def _cancel_transport_io(self, *, read: bool, write: bool) -> None:
+        """Cancel only requested directions and keep a failure from aborting."""
         transport = self._transport
-        if transport is not None:
-            transport.cancel_read()
-            transport.cancel_write()
+        if transport is None:
+            return
+        if read:
+            try:
+                transport.cancel_read()
+            except (OSError, RuntimeError, TypeError) as exc:
+                self._record_cancel_error("read cancellation", exc)
+        if write:
+            try:
+                transport.cancel_write()
+            except (OSError, RuntimeError, TypeError) as exc:
+                self._record_cancel_error("write cancellation", exc)
 
     def wait_for_connection(self) -> None:
         """Wait without Qt events until ready or startup cleanup finishes."""
@@ -231,7 +260,7 @@ class ConnectionWorker(QThread):
             if transport is not None:
                 try:
                     transport.cancel_write()
-                except (OSError, RuntimeError) as exc:
+                except (OSError, RuntimeError, TypeError) as exc:
                     self._handler._report_error(exc)
 
     # ty: ignore[missing-override-decorator] -- Python 3.11 has no typing.override;
@@ -702,11 +731,11 @@ class ConnectionWorker(QThread):
         )
         reader = self._reader
         if reader is not None:
-            reader.request_stop()
+            self._stop_reader()
             # A public close may time out, but the worker retains the live
             # reader and lease until the driver actually releases its I/O.
             while not reader.wait(20):
-                reader.request_stop()
+                self._stop_reader()
             self._reader = None
         transport = self._transport
         if transport is not None:
@@ -734,9 +763,9 @@ class ConnectionWorker(QThread):
         assert plan is not None
         reader = self._reader
         if reader is not None:
-            reader.request_stop()
+            self._stop_reader()
             while not reader.wait(10):
-                reader.request_stop()
+                self._stop_reader()
                 if time.monotonic() >= self._close_deadline:
                     self.cleanup_error = (
                         "normal read did not stop before close deadline"

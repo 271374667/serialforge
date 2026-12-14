@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.4 - 2026-12-14
+
+- 修复 Windows 上 `SerialForge.disconnect()` 可能抛 `TypeError: byref() argument must be a ctypes instance, not 'NoneType'` 的缺陷：`SerialTransport` 现在跟踪在途读写，只对确实挂起的 pyserial 操作调用 `cancel_read()` / `cancel_write()`，并且仅把竞态下已无 pending overlapped I/O 的 `TypeError` 视为无害兜底。
+- `SerialTransport.close()` 关闭成功后清空内部连接并保持幂等，关闭后的取消不会再次触碰到已释放的句柄。
+- `ConnectionWorker.request_stop()`、取消清理与受控 cleanup 路径会记录 cancel 失败到 `cleanup_error`，不再中断 worker join、状态切换和端口释放。
+- 新增回归测试覆盖无在途 I/O、取消竞态、真实驱动的其它异常继续上抛、重复 `disconnect()`、`connect → disconnect → connect` 以及 cleanup 路径；新增默认跳过的 U920A 真机 disconnect 用例。
+- 验证：`uv run pytest` 390 通过、10 跳过（软件路径全量通过）；U920A 真机项未在本环境执行。
+
+## 1.12.3 - 2026-11-05
+
+- 待填写发布说明。
+
+## 1.9.8 - 2026-11-04
+
+- 待填写发布说明。
+
 ## 未发布（支持 Python 3.10，2026-11-04）
 
 - `requires-python` 下调为 `>=3.10`，新增 Python 3.10 classifier；Ruff target-version 与 ty python-version 同步为 3.10。

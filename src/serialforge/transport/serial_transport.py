@@ -2,23 +2,36 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import serial
+from loguru import logger
 from serial.tools import list_ports
 
 from serialforge.protocols import TransportProtocol
+from serialforge.settings import LOG_ENABLED
 
 
 class SerialTransport:
-    """Provide the replaceable backend and one opened serial connection."""
+    """Provide the replaceable backend and one opened serial connection.
+
+    Reads and writes are counted while they are inside pyserial so that
+    ``cancel_read`` and ``cancel_write`` only touch a driver operation that is
+    actually pending. Windows pyserial 3.5 assumes an overlapped structure is
+    present whenever cancellation is requested; after a completed read or a
+    closed handle that assumption is false.
+    """
 
     _serial: serial.Serial | None
 
     def __init__(self, connection: serial.Serial | None = None) -> None:
         """Create a backend or wrap an already opened connection."""
         self._serial = connection
+        self._io_lock: threading.Lock = threading.Lock()
+        self._reads_in_flight: int = 0
+        self._writes_in_flight: int = 0
 
     def list_ports(self) -> Sequence[Any]:
         """Return pyserial port descriptors."""
@@ -34,35 +47,73 @@ class SerialTransport:
 
     def read(self, size: int, timeout_s: float) -> bytes:
         """Read up to ``size`` bytes with a bounded timeout."""
-        connection = self._require_connection()
-        connection.timeout = timeout_s
-        return bytes(connection.read(size))
+        with self._io_lock:
+            connection = self._require_connection()
+            self._reads_in_flight += 1
+        try:
+            connection.timeout = timeout_s
+            return bytes(connection.read(size))
+        finally:
+            with self._io_lock:
+                self._reads_in_flight -= 1
 
     def write(self, data: bytes) -> int:
         """Write bytes and return the accepted byte count."""
+        with self._io_lock:
+            connection = self._require_connection()
+            self._writes_in_flight += 1
         try:
-            return cast(int, self._require_connection().write(data))
-        except serial.SerialTimeoutException as exc:
-            raise TimeoutError(
-                "serial driver write timeout; accepted byte count is unknown"
-            ) from exc
+            try:
+                return cast(int, connection.write(data))
+            except serial.SerialTimeoutException as exc:
+                raise TimeoutError(
+                    "serial driver write timeout; "
+                    "accepted byte count is unknown"
+                ) from exc
+        finally:
+            with self._io_lock:
+                self._writes_in_flight -= 1
 
     def close(self) -> None:
-        """Close the connection if it is open."""
-        if self._serial is not None:
-            self._serial.close()
+        """Close the connection once and forget the handle when it succeeds."""
+        with self._io_lock:
+            connection = self._serial
+            if connection is None:
+                return
+            connection.close()
+            self._serial = None
 
     def cancel_read(self) -> None:
-        """Interrupt a read where the pyserial platform supports it."""
-        connection = self._serial
-        if connection is not None and hasattr(connection, "cancel_read"):
-            connection.cancel_read()
+        """Interrupt a read that is currently inside pyserial, if any."""
+        with self._io_lock:
+            connection = self._serial
+            if (
+                connection is None
+                or self._reads_in_flight <= 0
+                or not hasattr(connection, "cancel_read")
+            ):
+                return
+            try:
+                connection.cancel_read()
+            except TypeError:
+                # serialwin32 calls ctypes.byref() on a latest completed or
+                # closed overlapped structure; there is nothing left to cancel.
+                self._log_no_pending_io("read")
 
     def cancel_write(self) -> None:
-        """Interrupt a write where the pyserial platform supports it."""
-        connection = self._serial
-        if connection is not None and hasattr(connection, "cancel_write"):
-            connection.cancel_write()
+        """Interrupt a write that is currently inside pyserial, if any."""
+        with self._io_lock:
+            connection = self._serial
+            if (
+                connection is None
+                or self._writes_in_flight <= 0
+                or not hasattr(connection, "cancel_write")
+            ):
+                return
+            try:
+                connection.cancel_write()
+            except TypeError:
+                self._log_no_pending_io("write")
 
     def reset_input_buffer(self) -> None:
         """Discard queued input after an exclusive command timeout."""
@@ -102,6 +153,16 @@ class SerialTransport:
         if self._serial is None:
             raise RuntimeError("serial transport is not open")
         return self._serial
+
+    @staticmethod
+    def _log_no_pending_io(direction: str) -> None:
+        """Record a benign cancellation race without raising at shutdown."""
+        if LOG_ENABLED:
+            logger.debug(
+                "no pending overlapped {} I/O to cancel; handle already "
+                "completed or closed",
+                direction,
+            )
 
 
 __all__ = ["SerialTransport"]

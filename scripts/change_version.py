@@ -27,7 +27,7 @@ else:  # Python 3.10: dev-group fallback, never a runtime dependency.
     # ty: ignore[unresolved-import] -- tomli is installed only on 3.10 dev envs.
     import tomli as tomllib
 
-VERSION: str = "1.9.7"
+VERSION: str = "1.12.4"
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
@@ -134,7 +134,10 @@ def main() -> int:
         raise ValueError(f"VERSION 不是有效的版本号: {VERSION!r}")
     current = tomllib.loads(read(ROOT / "pyproject.toml"))["project"]["version"]
     if current == VERSION:
-        print(f"[change_version] pyproject.toml 已是 {VERSION}，继续补齐其余位置")
+        print(
+            f"[change_version] pyproject.toml 已是 {VERSION}，"
+            "继续补齐其余位置"
+        )
     else:
         print(f"[change_version] {current} -> {VERSION}")
     steps = (
