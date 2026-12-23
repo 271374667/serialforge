@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布（可靠性审查修复，2026-12-23）
+## 1.12.5 - 2026-12-23
 
 - 解析异常边界：应用 `parser` 抛出非 `ValueError`/`TypeError` 异常或数据类注解无法解析时，调用以 `PARSE_ERROR` 结束并保留原始帧，不再杀掉接收线程触发重连；事件 parser 异常同样隔离。
 - 生命周期与资源：替换旧 `HandlerCore` 时通过 `release()` 解绑信号和 `aboutToQuit` 弱钩子并关闭日志对象，修复重连累积旧 core/traffic/manager 的问题。
