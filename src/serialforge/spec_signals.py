@@ -31,7 +31,12 @@ class SpecSignals(QObject):
         super().__init__(app)
         cleanup = weakref.finalize(declaration, self.deleteLater)
         cleanup.atexit = False
-        self.destroyed.connect(lambda: cleanup.detach())
+
+        def detach_cleanup() -> None:
+            """在 Qt 对象销毁时解除声明上的最终化回调。"""
+            cleanup.detach()
+
+        self.destroyed.connect(detach_cleanup)
 
     @classmethod
     def for_spec(cls, declaration: object) -> SpecSignals:
