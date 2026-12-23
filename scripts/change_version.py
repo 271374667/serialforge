@@ -27,7 +27,7 @@ else:  # Python 3.10: dev-group fallback, never a runtime dependency.
     # ty: ignore[unresolved-import] -- tomli is installed only on 3.10 dev envs.
     import tomli as tomllib
 
-VERSION: str = "1.12.5"
+VERSION: str = "1.12.14"
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
@@ -107,13 +107,12 @@ def update_changelog() -> bool:
     """Add a release heading unless one for this version already exists."""
     path = ROOT / "CHANGELOG.md"
     text = read(path)
-    heading = f"## {VERSION}"
-    if re.search(rf"(?m)^{re.escape(heading)}(?:\s|$)", text):
+    if re.search(rf"(?m)^## v{re.escape(VERSION)}(?:\s|\(|$)", text):
         return False
     eol = "\r\n" if "\r\n" in text else "\n"
     entry = (
-        f"{heading} - {date.today().isoformat()}{eol}"
-        f"{eol}- 待填写发布说明。{eol}{eol}"
+        f"## v{VERSION} ({date.today().isoformat()}){eol}"
+        f"{eol}### 待填写发布说明{eol}{eol}"
     )
     first_section = re.search(r"(?m)^## ", text)
     if first_section is None:

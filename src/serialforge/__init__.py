@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("serialforge")
 except PackageNotFoundError:
-    __version__ = "1.12.5"
+    __version__ = "1.12.14"
 
 from serialforge.connection import SerialHandler
 from serialforge.connection.device_model import DeviceModel
