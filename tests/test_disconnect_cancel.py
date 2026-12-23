@@ -27,9 +27,7 @@ def forge_for() -> SerialForge:
         baudrates=[115200],
         probe=VERSION,
         commands=[VERSION],
-        framing=FramingConfig(
-            mode=FramingMode.SILENCE_GAP, silence_gap_s=0.08
-        ),
+        framing=FramingConfig(mode=FramingMode.SILENCE_GAP, silence_gap_s=0.08),
         serial=SerialConfig(settle_time_s=0),
     )
     return forge
@@ -118,9 +116,7 @@ def test_close_is_idempotent_and_blocks_later_cancel() -> None:
         transport.read(1, 0.0)
 
 
-def test_disconnect_survives_cancel_type_error_and_releases_resources() -> (
-    None
-):
+def test_disconnect_survives_cancel_type_error_and_releases_resources() -> None:
     """Join the worker and reach DISCONNECTED despite failed cancellations."""
     port = "CANCEL-DISCONNECT"
     backend = backend_for(port)
