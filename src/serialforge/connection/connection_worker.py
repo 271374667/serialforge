@@ -234,10 +234,16 @@ class ConnectionWorker(QThread):
         if initial:
             self._connection_error = payload
         self._handler._report_error(payload)
-        self._handler._transition(
-            ConnectionState.FAILED if initial else ConnectionState.RECONNECTING
-        )
+        if initial:
+            self._handler._transition(ConnectionState.FAILED)
+        else:
+            self._mark_reconnecting()
         return initial
+
+    def _mark_reconnecting(self) -> None:
+        """先切调度器为重连排队模式，再对外发布重连状态。"""
+        self._handler._dispatcher.set_connected(False, reconnecting=True)
+        self._handler._transition(ConnectionState.RECONNECTING)
 
     def finish_connection(self) -> None:
         """Close the session and unblock startup even if cleanup fails."""
@@ -315,7 +321,7 @@ class ConnectionWorker(QThread):
                     first = False
                     if self._stop.is_set() or self._close_requested.is_set():
                         break
-                    self._handler._transition(ConnectionState.RECONNECTING)
+                    self._mark_reconnecting()
                 # A worker failure must reach the blocked caller as an error,
                 # including exceptions raised by application probe predicates.
                 except Exception as exc:  # pylint: disable=broad-exception-caught
