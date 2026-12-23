@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from PySide6.QtCore import (
         Property,
         QCoreApplication,
+        QEvent,
         QObject,
         QStandardPaths,
         Qt,
@@ -64,6 +65,7 @@ else:
         from PySide6.QtCore import (
             Property,
             QCoreApplication,
+            QEvent,
             QObject,
             QStandardPaths,
             Qt,
@@ -76,6 +78,7 @@ else:
     elif selected == "PyQt6":
         from PyQt6.QtCore import (
             QCoreApplication,
+            QEvent,
             QObject,
             QStandardPaths,
             Qt,
@@ -97,6 +100,7 @@ else:
     else:
         from PyQt5.QtCore import (
             QCoreApplication,
+            QEvent,
             QObject,
             QStandardPaths,
             Qt,
@@ -118,6 +122,7 @@ else:
 
 __all__ = [
     "QCoreApplication",
+    "QEvent",
     "QObject",
     "QStandardPaths",
     "Qt",

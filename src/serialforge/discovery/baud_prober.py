@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -19,9 +18,18 @@ from serialforge.advanced import (
 from serialforge.discovery.baud_cache import BaudCache
 from serialforge.enums import FramingMode
 from serialforge.errors import FramingError, PortBusyError
-from serialforge.models import CommandSpec, DeviceInfo, DeviceProfile
+from serialforge.models import (
+    CommandSpec,
+    DeviceInfo,
+    DeviceProfile,
+    _cached_pattern,
+)
 from serialforge.protocols import PortBackend, TransportProtocol
-from serialforge.settings import LOG_ENABLED
+from serialforge.settings import (
+    CLOSE_IO_RETRY_INTERVAL_S,
+    CLOSE_IO_RETRY_LIMIT_S,
+    LOG_ENABLED,
+)
 from serialforge.transport import FrameSplitter, PortOptions, PortRegistry
 
 # Probe state is deliberately kept together while one port owns one handle.
@@ -297,15 +305,14 @@ class BaudProber:
             try:
                 if index:
                     transport.set_baudrate(baudrate)
-                if device.model_name is not None:
-                    # A write must not outlive this port/model's remaining
-                    # budget, including after earlier rates consumed time.
-                    options = PortOptions.build(config, baudrate)
-                    options["write_timeout"] = min(
-                        config.write_timeout_s,
-                        max(0.001, deadline - time.monotonic()),
-                    )
-                    transport.configure(options)
+                # A write must not outlive this port's remaining budget,
+                # including after earlier rates consumed time.
+                options = PortOptions.build(config, baudrate)
+                options["write_timeout"] = min(
+                    config.write_timeout_s,
+                    max(0.001, deadline - time.monotonic()),
+                )
+                transport.configure(options)
                 transport.reset_input_buffer()
                 request = (
                     probe.request.rstrip("\r\n") + self._profile.terminator
@@ -327,7 +334,16 @@ class BaudProber:
                     rate_deadline,
                     activity,
                 )
-            except (OSError, RuntimeError, FramingError, PortBusyError) as exc:
+            except (
+                OSError,
+                RuntimeError,
+                FramingError,
+                PortBusyError,
+            ) as exc:
+                self._log_skip(device.port, baudrate, exc)
+                return None
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                # Application predicates must not abort the whole scan.
                 self._log_skip(device.port, baudrate, exc)
                 return None
             if response is not None:
@@ -364,7 +380,7 @@ class BaudProber:
         splitter = FrameSplitter(framing)
         sent_text = request.decode(profile.encoding, errors="replace").strip()
         sent_bytes = request.strip()
-        observed = b""
+        observed = bytearray()
         active = False
         window_end = (
             deadline
@@ -413,11 +429,11 @@ class BaudProber:
         if isinstance(probe, CommandSpec):
             return (
                 probe.pattern is not None
-                and re.fullmatch(probe.pattern, text) is not None
+                and _cached_pattern(probe.pattern).fullmatch(text) is not None
             )
         assert isinstance(probe, ProbeSpec)
         if isinstance(probe.expect, str):
-            return re.fullmatch(probe.expect, text) is not None
+            return _cached_pattern(probe.expect).fullmatch(text) is not None
         return bool(probe.expect(text))
 
     def release_probe(
@@ -434,17 +450,24 @@ class BaudProber:
         except (OSError, RuntimeError) as exc:
             if LOG_ENABLED:
                 logger.debug("probe close failed: {}", exc)
+            deadline = time.monotonic() + CLOSE_IO_RETRY_LIMIT_S
 
             def retry() -> None:
                 assert transport is not None
-                while True:
-                    time.sleep(0.02)
+                while time.monotonic() < deadline:
+                    time.sleep(CLOSE_IO_RETRY_INTERVAL_S)
                     try:
                         transport.close()
                         break
                     except (OSError, RuntimeError) as error:
                         if LOG_ENABLED:
                             logger.debug("probe reclaim failed: {}", error)
+                else:
+                    if LOG_ENABLED:
+                        logger.debug(
+                            "probe reclaim gave up for {}; lease retained", port
+                        )
+                    return
                 PortRegistry.release(port, owner)
                 released.set()
 

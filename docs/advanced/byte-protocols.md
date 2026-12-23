@@ -194,7 +194,8 @@ forge.frames_received.connect(on_frames)
 
 一条完整帧只进这个长期观察一次，即使它同时是事务回复也一样。事务自己的回复另从 `message.raw_frames` 和 `message.data` 读取；不要再把事务结果广播一遍当作通知。关闭清理阶段收到的回复放在关闭报告里。门面信号和成功回调在 Qt 主线程交付，应用仍须运行 Qt 事件循环。
 
-如果主线程忙到观察队列装满，库会丢弃最旧帧，`forge.stats().dropped_frames` 会记数。因此这个信号适合刷新界面、分发业务通知，不是保证无损的协议存档。队列请求被过载拒绝时，调用会以 `BUSY` 结束，`rejected_commands` 会记数。错误队列溢出的数量可从 `dropped_background_errors` 查看。
+如果主线程忙到观察队列装满，库会丢弃最旧帧，`forge.stats().dropped_frames` 会记数；
+`received` 与事件通知批次也有同样的有界保护，丢弃分别计入 `dropped_received` 与 `dropped_events`。因此这个信号适合刷新界面、分发业务通知，不是保证无损的协议存档。队列请求被过载拒绝时，调用会以 `BUSY` 结束，`rejected_commands` 会记数。错误队列溢出的数量可从 `dropped_background_errors` 查看。
 
 ## 恢复时，要不要回原来的设备？
 

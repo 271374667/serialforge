@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import threading
+import warnings
+from collections.abc import Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 # pylint: enable=no-name-in-module
+from serialforge._compat import weak_callback
 from serialforge.advanced import CommandPriority, CommandTicket, HandlerStats
 from serialforge.connection.command_registry import CommandRegistry
 from serialforge.connection.connection_worker import ConnectionWorker
@@ -62,6 +65,10 @@ def normalize_connect_target(
     if isinstance(target, DeviceInfo):
         return target
     if isinstance(target, list):
+        if not all(isinstance(item, DeviceInfo) for item in target):
+            raise ConfigError(
+                "connect target list accepts DeviceInfo entries only"
+            )
         return target[0] if target else None
     raise ConfigError(
         "connect target must be DeviceInfo or list[DeviceInfo], "
@@ -137,11 +144,17 @@ class HandlerCore(QObject):
         self._traffic: TrafficLogger = TrafficLogger(
             self._log, profile.runtime, encoding=profile.encoding
         )
+        self._forward_traffic_logged: Callable[[Any], None] = (
+            self.traffic_logged.emit
+        )
+        self._forward_traffic_error: Callable[[Any], None] = self._report_error
         self._traffic.traffic_logged.connect(
-            self.traffic_logged.emit, Qt.ConnectionType.DirectConnection
+            self._forward_traffic_logged,
+            Qt.ConnectionType.DirectConnection,
         )
         self._traffic.error_occurred.connect(
-            self._report_error, Qt.ConnectionType.DirectConnection
+            self._forward_traffic_error,
+            Qt.ConnectionType.DirectConnection,
         )
         self._registry: CommandRegistry = CommandRegistry(profile.terminator)
         # Keep the top-level package import free of advanced implementation.
@@ -151,20 +164,40 @@ class HandlerCore(QObject):
         self._dispatcher: CommandDispatcher = CommandDispatcher(
             profile, self._registry, self._write
         )
+        self._forward_command_finished: Callable[[Any], None] = (
+            self.command_finished.emit
+        )
+        self._forward_event_received: Callable[[Any], None] = (
+            self.event_received.emit
+        )
+        self._forward_error_occurred: Callable[[Any], None] = (
+            self.error_occurred.emit
+        )
+        self._forward_tx_written: Callable[
+            [bytes, SendRoute, CommandSpec | None], None
+        ] = self._record_tx
         self._dispatcher.command_finished.connect(
-            self.command_finished.emit, Qt.ConnectionType.DirectConnection
+            self._forward_command_finished,
+            Qt.ConnectionType.DirectConnection,
         )
         self._dispatcher.event_received.connect(
-            self.event_received.emit, Qt.ConnectionType.DirectConnection
+            self._forward_event_received,
+            Qt.ConnectionType.DirectConnection,
         )
         self._dispatcher.error_occurred.connect(
-            self.error_occurred.emit, Qt.ConnectionType.DirectConnection
+            self._forward_error_occurred,
+            Qt.ConnectionType.DirectConnection,
         )
         self._dispatcher.tx_written.connect(
-            self._record_tx, Qt.ConnectionType.DirectConnection
+            self._forward_tx_written, Qt.ConnectionType.DirectConnection
         )
         self._init_sequence: tuple[CommandSpec | str, ...] = ()
-        application.aboutToQuit.connect(self.disconnect)
+        self._application: QCoreApplication | None = application
+        self._quit_callback: Callable[[], None] | None = weak_callback(
+            self.disconnect
+        )
+        self._released: bool = False
+        application.aboutToQuit.connect(self._quit_callback)
 
     def _write(self, data: bytes) -> int:
         """Send bytes through the active connection worker."""
@@ -270,6 +303,60 @@ class HandlerCore(QObject):
         self._traffic.end_connection()
         self._transition(ConnectionState.DISCONNECTED)
 
+    def release(self) -> None:
+        """Detach shutdown hooks and close logging resources after disconnect.
+
+        The handler is not reusable after release; the facade calls this when
+        replacing a model session and drops the old handler afterwards.
+        """
+        if self._released:
+            return
+        self._released = True
+        application = self._application
+        callback = self._quit_callback
+        self._application = None
+        self._quit_callback = None
+        if application is not None and callback is not None:
+            app = QCoreApplication.instance()
+            if app is application:
+                try:
+                    application.aboutToQuit.disconnect(callback)
+                except (RuntimeError, TypeError):
+                    pass
+        with warnings.catch_warnings():
+            # PySide warns when a release runs after a connection is gone.
+            warnings.simplefilter("ignore", RuntimeWarning)
+            try:
+                self._traffic.traffic_logged.disconnect(
+                    self._forward_traffic_logged
+                )
+                self._traffic.error_occurred.disconnect(
+                    self._forward_traffic_error
+                )
+            except (RuntimeError, TypeError):
+                pass
+            for signal, receiver in (
+                (
+                    self._dispatcher.command_finished,
+                    self._forward_command_finished,
+                ),
+                (
+                    self._dispatcher.event_received,
+                    self._forward_event_received,
+                ),
+                (
+                    self._dispatcher.error_occurred,
+                    self._forward_error_occurred,
+                ),
+                (self._dispatcher.tx_written, self._forward_tx_written),
+            ):
+                try:
+                    signal.disconnect(receiver)
+                except (RuntimeError, TypeError):
+                    pass
+        self._dispatcher.release()
+        self._traffic.close()
+
     def _transition(self, state: ConnectionState) -> None:
         """Publish a state change from either connection thread."""
         with self._state_lock:
@@ -286,6 +373,12 @@ class HandlerCore(QObject):
             else SerialForgeError(str(error))
         )
         self.error_occurred.emit(payload)
+
+    def wake_worker(self) -> None:
+        """Wake the connection worker after receiver failure or activity."""
+        worker = self._worker
+        if worker is not None:
+            worker.wake()
 
     def _receive_frame(self, frame: bytes) -> None:
         """Record and dispatch one completed receive frame."""

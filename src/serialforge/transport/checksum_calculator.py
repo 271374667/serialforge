@@ -8,6 +8,20 @@ from collections.abc import Callable
 from serialforge.enums import Checksum
 
 
+def _modbus_table() -> list[int]:
+    """Build the reflected CRC-16/MODBUS lookup table once at import."""
+    table: list[int] = []
+    for byte in range(256):
+        value = byte
+        for _ in range(8):
+            value = (value >> 1) ^ 0xA001 if value & 1 else value >> 1
+        table.append(value)
+    return table
+
+
+_MODBUS_TABLE: list[int] = _modbus_table()
+
+
 class ChecksumCalculator:
     """Calculate or verify supported checksums with a stable byte order."""
 
@@ -53,7 +67,15 @@ class ChecksumCalculator:
     @staticmethod
     def crc16(data: bytes, polynomial: int, initial: int) -> bytes:
         """Calculate reflected CRC-16 and return little-endian bytes."""
-        value = initial
+        value: int = initial
+        if polynomial == 0xA001:
+            table = _MODBUS_TABLE
+            for item in data:
+                byte: int = item
+                index: int = (value ^ byte) & 0xFF
+                entry: int = table[index]
+                value = ((value >> 8) ^ entry) & 0xFFFF
+            return value.to_bytes(2, "little")
         for item in data:
             value ^= item
             for _ in range(8):
@@ -63,15 +85,7 @@ class ChecksumCalculator:
     @staticmethod
     def crc16_ccitt(data: bytes) -> bytes:
         """Calculate CRC-16/CCITT-FALSE and return big-endian bytes."""
-        value = 0xFFFF
-        for item in data:
-            value ^= item << 8
-            for _ in range(8):
-                if value & 0x8000:
-                    value = ((value << 1) ^ 0x1021) & 0xFFFF
-                else:
-                    value = (value << 1) & 0xFFFF
-        return value.to_bytes(2, "big")
+        return binascii.crc_hqx(data, 0xFFFF).to_bytes(2, "big")
 
 
 __all__ = ["ChecksumCalculator"]

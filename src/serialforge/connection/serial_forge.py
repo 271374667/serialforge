@@ -19,6 +19,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
+from serialforge._compat import weak_callback
 from serialforge.advanced import (
     ByteRequest,
     ClosePlan,
@@ -76,6 +77,7 @@ from serialforge.qt_core import (
     Signal,
     Slot,
 )
+from serialforge.settings import DISCONNECT_WAIT_S
 from serialforge.spec import Spec
 from serialforge.transport import FrameSplitter
 
@@ -173,13 +175,20 @@ class SerialForge(QObject):
         self._frames_pending: bool = False
         self._frame_generation: int = 0
         self._dropped_frames: int = 0
+        self._pending_received: deque[Message[Any]] = deque()
+        self._received_pending: bool = False
+        self._pending_events: deque[Message[Any]] = deque()
+        self._events_pending: bool = False
+        self._message_generation: int = 0
+        self._dropped_received: int = 0
+        self._dropped_spec_events: int = 0
         self._closing: bool = False
         self._close_coordinator: CloseCoordinator | None = None
         self._probe_resources: list[threading.Event] = []
         self._dispatch_requested.connect(
             self._run_dispatch, Qt.ConnectionType.QueuedConnection
         )
-        app.aboutToQuit.connect(self.disconnect)
+        app.aboutToQuit.connect(weak_callback(self.disconnect))
         self._models: dict[str, DeviceModel] = {}
         self._model_name: str | None = None
         if runtime is not None and not isinstance(runtime, RuntimeConfig):
@@ -201,7 +210,65 @@ class SerialForge(QObject):
         """Publish only messages carrying nonempty original receive bytes."""
         if not message.raw_data:
             return
-        self._dispatch(lambda: self.received.emit(message))
+        with self._lock:
+            runtime = (
+                self._profile.runtime
+                if self._profile is not None
+                else self._runtime
+            )
+            assert isinstance(runtime, RuntimeConfig)
+            if len(self._pending_received) >= runtime.event_queue_high_water:
+                self._pending_received.popleft()
+                self._dropped_received += 1
+            self._pending_received.append(message)
+            if self._received_pending:
+                return
+            self._received_pending = True
+            generation = self._message_generation
+        self._dispatch(lambda: self._deliver_received(generation))
+
+    def _deliver_received(self, generation: int) -> None:
+        """Emit one bounded batch of raw receive messages on the main thread."""
+        with self._lock:
+            if generation != self._message_generation:
+                return
+            messages = tuple(self._pending_received)
+            self._pending_received.clear()
+            self._received_pending = False
+        for message in messages:
+            self.received.emit(message)
+
+    def _queue_spec_message(self, message: Message[Any]) -> None:
+        """Retain declaration notifications in a bounded delivery batch."""
+        with self._lock:
+            runtime = (
+                self._profile.runtime
+                if self._profile is not None
+                else self._runtime
+            )
+            assert isinstance(runtime, RuntimeConfig)
+            if len(self._pending_events) >= runtime.event_queue_high_water:
+                self._pending_events.popleft()
+                self._dropped_spec_events += 1
+            self._pending_events.append(message)
+            if self._events_pending:
+                return
+            self._events_pending = True
+            generation = self._message_generation
+        self._dispatch(lambda: self._deliver_spec_events(generation))
+
+    def _deliver_spec_events(self, generation: int) -> None:
+        """Deliver queued declaration notifications on the main thread."""
+        with self._lock:
+            if generation != self._message_generation:
+                return
+            messages = tuple(self._pending_events)
+            self._pending_events.clear()
+            self._events_pending = False
+        for message in messages:
+            notification = self._spec_notifications.prepare(message)
+            if notification is not None:
+                notification()
 
     def _on_result(self, result: CommandResult) -> None:
         """Release completed calls and apply the common receive filter."""
@@ -232,7 +299,7 @@ class SerialForge(QObject):
                 complete=result.complete,
             )
         if call is None:
-            self._spec_notifications.publish(message)
+            self._queue_spec_message(message)
         self._publish(message)
 
     def _on_event(self, event: DeviceEvent) -> None:
@@ -257,7 +324,7 @@ class SerialForge(QObject):
             ),
             context=event.context,
         )
-        self._spec_notifications.publish(message)
+        self._queue_spec_message(message)
         self._publish(message)
 
     def _on_response(
@@ -349,6 +416,11 @@ class SerialForge(QObject):
                 self._frames.clear()
                 self._frame_generation += 1
                 self._frames_pending = False
+                self._pending_received.clear()
+                self._received_pending = False
+                self._pending_events.clear()
+                self._events_pending = False
+                self._message_generation += 1
         self._dispatch(lambda: self.connection_state_changed.emit(state))
 
     def _on_frame(self, frame: bytes) -> None:
@@ -530,9 +602,27 @@ class SerialForge(QObject):
                 direct,
             )
             if self._core is not None:
-                app = QCoreApplication.instance()
-                assert app is not None
-                app.aboutToQuit.disconnect(self._core.disconnect)
+                for signal, receiver in (
+                    (self._core.command_finished, self._on_result),
+                    (self._core.event_received, self._on_event),
+                    (self._core.raw_received, self._on_raw_receive),
+                    (self._core.raw_sent, self._on_raw_sent),
+                    (self._core.frame_received, self._on_frame),
+                    (self._core.error_occurred, self._on_error),
+                    (
+                        self._core._dispatcher.response_frame,
+                        self._on_response,
+                    ),
+                    (
+                        self._core.connection_state_changed,
+                        self._on_connection_state_changed,
+                    ),
+                ):
+                    try:
+                        signal.disconnect(receiver)
+                    except (RuntimeError, TypeError):
+                        pass
+                self._core.release()
                 self._core.deleteLater()
             core.set_init_sequence(list(model.init_sequence))
             self._model_name = model.name
@@ -685,6 +775,7 @@ class SerialForge(QObject):
             ):
                 raise ConfigError("scan requires a disconnected idle facade")
             self._scanning = True
+            self._scan_done.clear()
         try:
             return self._discover_models(models, mode, port, cancel_event)
         finally:
@@ -699,22 +790,23 @@ class SerialForge(QObject):
         cancel_event: threading.Event | None,
     ) -> list[DeviceInfo]:
         """Share bounded discovery between explicit scans and connections."""
-        with self._lock:
-            finder = DeviceFinder(
-                models={item.name: item.profile for item in models},
-                runtime=self._runtime,
-            )
-            finder._preserve_cancel = True
-            finder._raw_received = self._on_raw_receive
-            finder._profile_started = self._on_probe_profile
-            finder._raw_sent = self._on_raw_sent
-            finder._resource_started = self._track_probe_resource
-            self._finder = finder
-            self._receive_splitters.clear()
-            self._scan_done.clear()
-        if cancel_event is not None and cancel_event.is_set():
-            finder.cancel()
+        finder: DeviceFinder | None = None
         try:
+            with self._lock:
+                finder = DeviceFinder(
+                    models={item.name: item.profile for item in models},
+                    runtime=self._runtime,
+                )
+                finder._preserve_cancel = True
+                finder._raw_received = self._on_raw_receive
+                finder._profile_started = self._on_probe_profile
+                finder._raw_sent = self._on_raw_sent
+                finder._resource_started = self._track_probe_resource
+                self._finder = finder
+                self._receive_splitters.clear()
+                self._scan_done.clear()
+            if cancel_event is not None and cancel_event.is_set():
+                finder.cancel()
             return finder.find(mode, port=port or None)
         finally:
             with self._lock:
@@ -956,10 +1048,12 @@ class SerialForge(QObject):
             scan_call = self._async_scan
             connect_call = self._async_connect
         self.cancel_scan()
-        self._scan_done.wait()
+        if not self._scan_done.wait(DISCONNECT_WAIT_S):
+            raise SerialForgeError("device scan did not stop")
         if current is not self._async_thread and scan_call is not None:
             scan_call.cancel()
-            scan_call._done_event.wait()
+            if not scan_call._done_event.wait(DISCONNECT_WAIT_S):
+                raise SerialForgeError("asynchronous scan did not stop")
         if (
             connect_call is not None
             and current is not self._async_connect_thread
@@ -976,7 +1070,8 @@ class SerialForge(QObject):
             connect_call is not None
             and current is not self._async_connect_thread
         ):
-            connect_call._done_event.wait()
+            if not connect_call._done_event.wait(DISCONNECT_WAIT_S):
+                raise SerialForgeError("asynchronous connect did not stop")
         with self._lock:
             self._receive_splitters.clear()
 
@@ -1022,6 +1117,11 @@ class SerialForge(QObject):
             self._frames.clear()
             self._frame_generation += 1
             self._frames_pending = False
+            self._pending_received.clear()
+            self._received_pending = False
+            self._pending_events.clear()
+            self._events_pending = False
+            self._message_generation += 1
             self._spec_notifications.invalidate()
             calls = tuple(self._callback_calls)
             core = self._core
@@ -1031,6 +1131,9 @@ class SerialForge(QObject):
             core._dispatcher.begin_close()
         for call in calls:
             call.cancel()
+        scan_call = self._async_scan
+        if scan_call is not None:
+            scan_call.cancel()
         self.cancel_scan()
         coordinator.start()
         return coordinator.call
@@ -1038,7 +1141,8 @@ class SerialForge(QObject):
     def close_sync(self, plan: ClosePlan | None = None) -> Message[CloseReport]:
         """Wait for bounded shutdown; GUI code should use close_async."""
         call = self.close_async(plan)
-        call._done_event.wait(max(0.0, call.deadline - time.monotonic()) + 0.05)
+        remaining = max(0.0, call.deadline - time.monotonic())
+        call._done_event.wait(remaining + 1.0)
         return call.result()
 
     @overload
@@ -1243,6 +1347,8 @@ class SerialForge(QObject):
             stats,
             dropped_background_errors=self._dropped_errors,
             dropped_frames=self._dropped_frames,
+            dropped_events=stats.dropped_events + self._dropped_spec_events,
+            dropped_received=self._dropped_received,
         )
 
     def check_errors(self) -> None:

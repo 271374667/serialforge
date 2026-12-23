@@ -31,6 +31,7 @@ class PendingCommand:
     last_frame_at: float | None = None
     timeout_s: float = 1.0
     raw_frames: list[bytes] = field(default_factory=list)
+    raw_bytes: int = 0
     values: list[Any] = field(default_factory=list)
     finished: bool = False
     accepted: bytes = b""

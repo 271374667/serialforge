@@ -12,7 +12,7 @@ from __future__ import annotations
 # pylint: disable=duplicate-code,too-many-lines
 # The facade composes private lifecycle components; explicit field overloads
 # are the approved public API, and the retained script application is shared.
-# pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,too-many-boolean-expressions,too-many-locals,global-statement
+# pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,too-many-boolean-expressions,too-many-locals,global-statement,too-many-statements
 import math
 import threading
 import time
@@ -23,6 +23,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
+from serialforge._compat import weak_callback
 from serialforge.advanced import (
     CommandPriority,
     CommandTicket,
@@ -168,7 +169,7 @@ class LegacyFacade(QObject):
         self._dispatch_requested.connect(
             self._run_dispatch, Qt.ConnectionType.QueuedConnection
         )
-        app.aboutToQuit.connect(self.disconnect)
+        app.aboutToQuit.connect(weak_callback(self.disconnect))
         if profile is not None:
             self.configure(profile)
 
@@ -468,9 +469,26 @@ class LegacyFacade(QObject):
             if self._core is not None:
                 core.set_init_sequence(list(self._core._init_sequence))
                 self._core.disconnect()
-                app = QCoreApplication.instance()
-                assert app is not None
-                app.aboutToQuit.disconnect(self._core.disconnect)
+                for signal, receiver in (
+                    (self._core.command_finished, self._on_result),
+                    (self._core.event_received, self._on_event),
+                    (self._core.raw_received, self._on_raw_receive),
+                    (self._core.raw_sent, self._on_raw_sent),
+                    (self._core.error_occurred, self._on_error),
+                    (
+                        self._core._dispatcher.response_frame,
+                        self._on_response,
+                    ),
+                    (
+                        self._core.connection_state_changed,
+                        self._on_connection_state_changed,
+                    ),
+                ):
+                    try:
+                        signal.disconnect(receiver)
+                    except (RuntimeError, TypeError):
+                        pass
+                self._core.release()
                 self._core.deleteLater()
             self._profile = profile
             self._registry = candidate

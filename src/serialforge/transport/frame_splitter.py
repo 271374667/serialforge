@@ -109,15 +109,27 @@ class FrameSplitter:
         self._buffer.clear()
         return [self.limit_frame(frame)]
 
+    def periodic_flush_interval_s(self) -> float | None:
+        """Return the maximum idle delay before flush must run, if any."""
+        if self._plugin is not None or (
+            self._config.mode is FramingMode.SILENCE_GAP
+        ):
+            return 0.05
+        return None
+
     def split_terminator(self, terminator: bytes) -> list[bytes]:
         """Split line-style frames, preserving no terminator bytes."""
         frames: list[bytes] = []
+        consumed = 0
         while terminator:
-            index = self._buffer.find(terminator)
+            index = self._buffer.find(terminator, consumed)
             if index < 0:
                 break
-            frames.append(self.limit_frame(bytes(self._buffer[:index])))
-            del self._buffer[: index + len(terminator)]
+            frame = bytes(self._buffer[consumed:index])
+            frames.append(self.limit_frame(frame))
+            consumed = index + len(terminator)
+        if consumed:
+            del self._buffer[:consumed]
         return frames
 
     def split_delimited(self) -> list[bytes]:
@@ -125,41 +137,54 @@ class FrameSplitter:
         start = self._config.start_marker
         end = self._config.end_marker
         frames: list[bytes] = []
+        consumed = 0
         while start and end:
-            begin = self._buffer.find(start)
+            begin = self._buffer.find(start, consumed)
             if begin < 0:
+                if consumed:
+                    del self._buffer[:consumed]
                 self._resynchronise()
-                break
-            if begin:
-                del self._buffer[:begin]
-            finish = self._buffer.find(end, len(start))
+                return frames
+            finish = self._buffer.find(end, begin + len(start))
             if finish < 0:
-                break
+                if begin:
+                    del self._buffer[:begin]
+                return frames
             stop = finish + len(end)
-            frames.append(self.limit_frame(bytes(self._buffer[:stop])))
-            del self._buffer[:stop]
+            frame = bytes(self._buffer[begin:stop])
+            frames.append(self.limit_frame(frame))
+            consumed = stop
+        if consumed:
+            del self._buffer[:consumed]
         return frames
 
     def split_length_prefix(self) -> list[bytes]:
         """Split frames whose length is encoded in the header."""
         offset = self._config.length_offset
         width = self._config.length_size
+        header_length = offset + width
         frames: list[bytes] = []
-        while len(self._buffer) >= offset + width:
-            length_start = offset
+        consumed = 0
+        while len(self._buffer) - consumed >= header_length:
+            length_start = consumed + offset
             length_end = length_start + width
             payload_length = int.from_bytes(
                 self._buffer[length_start:length_end],
                 "little" if self._config.byteorder == "little" else "big",
             )
-            frame_length = length_end + payload_length
+            frame_length = header_length + payload_length
             if frame_length > self._config.max_frame_length:
+                if consumed:
+                    del self._buffer[:consumed]
                 self._resynchronise()
                 raise FramingError("frame exceeded max_frame_length")
-            if len(self._buffer) < frame_length:
+            if len(self._buffer) - consumed < frame_length:
                 break
-            frames.append(self.limit_frame(bytes(self._buffer[:frame_length])))
-            del self._buffer[:frame_length]
+            frame = bytes(self._buffer[consumed : consumed + frame_length])
+            frames.append(self.limit_frame(frame))
+            consumed += frame_length
+        if consumed:
+            del self._buffer[:consumed]
         return frames
 
     def split_silence_gap(self) -> list[bytes]:

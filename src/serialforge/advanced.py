@@ -45,6 +45,24 @@ if TYPE_CHECKING:
     from serialforge.models import DeviceProfile, LogConfig
 
 
+def _finite_number(value: object, name: str) -> float:
+    """Validate a finite real number and return it as float."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ConfigError(f"{name} must be a finite number")
+    return float(value)
+
+
+def _positive_int(value: object, name: str) -> int:
+    """Validate a positive integer, rejecting bool and float."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"{name} must be a positive integer")
+    return value
+
+
 # Public schemas intentionally expose all transport knobs in one frozen object.
 # pylint: disable=too-many-instance-attributes
 @dataclass(frozen=True)
@@ -84,16 +102,16 @@ class SerialConfig:
 
     def __post_init__(self) -> None:
         """Validate serial timing and buffer settings."""
-        if self.write_timeout_s <= 0:
+        if _finite_number(self.write_timeout_s, "write_timeout_s") <= 0:
             raise ConfigError("write_timeout_s must be positive")
-        if self.rx_buffer_size is not None and self.rx_buffer_size <= 0:
-            raise ConfigError("rx_buffer_size must be positive")
-        if (
-            self.rs485_switch_delay_s is not None
-            and self.rs485_switch_delay_s < 0
+        if self.rx_buffer_size is not None:
+            _positive_int(self.rx_buffer_size, "rx_buffer_size")
+        if self.rs485_switch_delay_s is not None and (
+            _finite_number(self.rs485_switch_delay_s, "rs485_switch_delay_s")
+            < 0
         ):
             raise ConfigError("rs485_switch_delay_s cannot be negative")
-        if self.settle_time_s < 0:
+        if _finite_number(self.settle_time_s, "settle_time_s") < 0:
             raise ConfigError("settle_time_s cannot be negative")
 
 
@@ -115,14 +133,18 @@ class ProbeSpec:
 
     def __post_init__(self) -> None:
         """Validate the custom probe declaration."""
-        if not self.request.strip():
+        if not isinstance(self.request, str) or not self.request.strip():
             raise ConfigError("ProbeSpec.request must not be empty")
         if "{" in self.request or "}" in self.request:
             raise ConfigError("ProbeSpec.request cannot contain placeholders")
-        if self.timeout_s <= 0:
+        if _finite_number(self.timeout_s, "ProbeSpec.timeout_s") <= 0:
             raise ConfigError("ProbeSpec.timeout_s must be positive")
-        if self.settle_time_s is not None and self.settle_time_s < 0:
+        if self.settle_time_s is not None and (
+            _finite_number(self.settle_time_s, "ProbeSpec.settle_time_s") < 0
+        ):
             raise ConfigError("ProbeSpec.settle_time_s cannot be negative")
+        if not isinstance(self.expect, str) and not callable(self.expect):
+            raise ConfigError("ProbeSpec.expect must be a regex or callable")
         if isinstance(self.expect, str):
             try:
                 pattern = re.compile(self.expect)
@@ -149,7 +171,8 @@ class FramingConfig:
         max_frame_length: Positive maximum frame size in bytes.
         max_buffer_bytes: Positive receive buffer capacity in bytes.
         silence_gap_s: Positive idle seconds; required for SILENCE_GAP.
-        checksum: Checksum algorithm, NONE by default.
+        checksum: Reserved for future checksum verification. Only NONE is
+            accepted; pass a ByteFramer or parser for application checksums.
         factory: Optional fresh bounded ByteFramer per reader/probe attempt;
             when supplied, replaces mode framing without changing TX bytes.
     """
@@ -169,18 +192,43 @@ class FramingConfig:
 
     def __post_init__(self) -> None:
         """Validate framing boundaries."""
+        if not isinstance(self.mode, FramingMode):
+            raise ConfigError("mode must be FramingMode")
         if self.mode is FramingMode.LINE and not self.terminator:
             raise ConfigError("LINE framing requires a non-empty terminator")
+        if self.mode is FramingMode.DELIMITED:
+            if not self.start_marker or not self.end_marker:
+                raise ConfigError(
+                    "DELIMITED framing requires non-empty markers"
+                )
+            if self.start_marker == self.end_marker:
+                raise ConfigError(
+                    "DELIMITED start_marker and end_marker must differ"
+                )
         if self.mode is FramingMode.SILENCE_GAP and self.silence_gap_s is None:
             raise ConfigError("SILENCE_GAP framing requires silence_gap_s")
-        if self.length_offset < 0 or self.length_size <= 0:
-            raise ConfigError("length_offset and length_size must be positive")
+        if (
+            isinstance(self.length_offset, bool)
+            or not isinstance(self.length_offset, int)
+            or self.length_offset < 0
+        ):
+            raise ConfigError("length_offset must be a non-negative integer")
+        _positive_int(self.length_size, "length_size")
         if self.byteorder not in {"little", "big"}:
             raise ConfigError("byteorder must be 'little' or 'big'")
-        if self.max_frame_length <= 0 or self.max_buffer_bytes <= 0:
-            raise ConfigError("frame limits must be positive")
-        if self.silence_gap_s is not None and self.silence_gap_s <= 0:
+        _positive_int(self.max_frame_length, "max_frame_length")
+        _positive_int(self.max_buffer_bytes, "max_buffer_bytes")
+        if self.silence_gap_s is not None and (
+            _finite_number(self.silence_gap_s, "silence_gap_s") <= 0
+        ):
             raise ConfigError("silence_gap_s must be positive")
+        if not isinstance(self.checksum, Checksum):
+            raise ConfigError("checksum must be Checksum")
+        if self.checksum is not Checksum.NONE:
+            raise ConfigError(
+                "FramingConfig.checksum verification is not implemented; "
+                "use a ByteFramer or parser"
+            )
 
 
 @dataclass(frozen=True)
@@ -206,14 +254,16 @@ class ReadLoopConfig:
 
     def __post_init__(self) -> None:
         """Validate adaptive polling bounds."""
+        _finite_number(self.poll_min_s, "poll_min_s")
+        _finite_number(self.poll_max_s, "poll_max_s")
+        _finite_number(self.poll_initial_s, "poll_initial_s")
         if not 0 < self.poll_min_s < self.poll_initial_s <= self.poll_max_s:
             raise ConfigError(
                 "poll_min_s < poll_initial_s <= poll_max_s is required"
             )
-        if self.poll_factor <= 0:
+        if _finite_number(self.poll_factor, "poll_factor") <= 0:
             raise ConfigError("poll_factor must be positive")
-        if self.min_samples <= 0:
-            raise ConfigError("min_samples must be positive")
+        _positive_int(self.min_samples, "min_samples")
 
 
 # Runtime tuning is grouped here so callers do not pass a long parameter list.
@@ -281,31 +331,36 @@ class RuntimeConfig:
             self.recovery, RecoveryPolicy
         ):
             raise ConfigError("recovery must be RecoveryPolicy or None")
-        if self.min_command_interval_s < 0:
+        if (
+            _finite_number(
+                self.min_command_interval_s, "min_command_interval_s"
+            )
+            < 0
+        ):
             raise ConfigError("min_command_interval_s cannot be negative")
-        if self.queue_limit <= 0 or self.event_queue_high_water <= 0:
-            raise ConfigError("queue limits must be positive")
-        if self.post_timeout_drain_s < 0:
+        _positive_int(self.queue_limit, "queue_limit")
+        _positive_int(self.event_queue_high_water, "event_queue_high_water")
+        if (
+            _finite_number(self.post_timeout_drain_s, "post_timeout_drain_s")
+            < 0
+        ):
             raise ConfigError("post_timeout_drain_s cannot be negative")
+        _finite_number(self.rto_min_s, "rto_min_s")
+        _finite_number(self.rto_max_s, "rto_max_s")
         if not 0 < self.rto_min_s <= self.rto_max_s:
             raise ConfigError("rto_min_s must be <= rto_max_s and positive")
-        if self.stream_emit_interval_ms <= 0:
-            raise ConfigError("stream_emit_interval_ms must be positive")
-        if self.traffic_ring_size <= 0 or self.hex_truncate_bytes <= 0:
-            raise ConfigError(
-                "traffic_ring_size and hex_truncate_bytes must be positive"
-            )
+        _positive_int(self.stream_emit_interval_ms, "stream_emit_interval_ms")
+        _positive_int(self.traffic_ring_size, "traffic_ring_size")
+        _positive_int(self.hex_truncate_bytes, "hex_truncate_bytes")
+        _finite_number(self.reconnect_initial_s, "reconnect_initial_s")
+        _finite_number(self.reconnect_max_s, "reconnect_max_s")
         if not 0 < self.reconnect_initial_s <= self.reconnect_max_s:
             raise ConfigError("reconnect backoff bounds are invalid")
-        if (
-            self.reconnect_max_attempts is not None
-            and self.reconnect_max_attempts <= 0
-        ):
-            raise ConfigError("reconnect_max_attempts must be positive")
-        if self.hotplug_poll_s <= 0 or self.probe_pool_size <= 0:
-            raise ConfigError(
-                "hotplug_poll_s and probe_pool_size must be positive"
-            )
+        if self.reconnect_max_attempts is not None:
+            _positive_int(self.reconnect_max_attempts, "reconnect_max_attempts")
+        if _finite_number(self.hotplug_poll_s, "hotplug_poll_s") <= 0:
+            raise ConfigError("hotplug_poll_s must be positive")
+        _positive_int(self.probe_pool_size, "probe_pool_size")
         for name, seconds in (
             ("probe_total_timeout_s", self.probe_total_timeout_s),
             ("probe_model_timeout_s", self.probe_model_timeout_s),
@@ -347,6 +402,8 @@ class HandlerStats:
         framing_errors: Recoverable or fatal receive parser failures.
         dropped_frames: Complete frames discarded by main-thread backpressure.
         rejected_commands: BUSY terminal results from queue/stream overload.
+        dropped_received: Raw receive messages discarded by main-thread
+            backpressure before delivery.
     """
 
     srtt_s: float | None = None
@@ -359,6 +416,7 @@ class HandlerStats:
     framing_errors: int = 0
     dropped_frames: int = 0
     rejected_commands: int = 0
+    dropped_received: int = 0
 
 
 @dataclass(frozen=True)

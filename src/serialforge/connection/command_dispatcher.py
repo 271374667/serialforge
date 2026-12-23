@@ -7,10 +7,12 @@ from __future__ import annotations
 # Keep the existing single scheduler; queue state and response rules are
 # intentionally co-located so cancellation and I/O cannot diverge.
 # pylint: disable=too-many-lines,too-many-statements,too-many-return-statements
-import re
+# pylint: disable=too-many-public-methods
+import math
 import threading
 import time
 import uuid
+from bisect import insort
 from collections import deque
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
@@ -42,6 +44,7 @@ from serialforge.models import (
     CommandSpec,
     DeviceEvent,
     DeviceProfile,
+    _cached_pattern,
     _freeze_context,
 )
 
@@ -52,6 +55,12 @@ from serialforge.transport import LatencyTracker
 
 # One dispatcher owns the synchronized queue, in-flight state, and deadlines.
 # pylint: disable=too-many-instance-attributes,too-many-boolean-expressions
+def unavailable_write(data: bytes) -> int:
+    """Reject a late write after the dispatcher was released."""
+    del data
+    raise RuntimeError("serial transport is not connected")
+
+
 class CommandDispatcher(QObject):
     """Run the M4 command state machine on a transport owner's thread.
 
@@ -111,14 +120,34 @@ class CommandDispatcher(QObject):
         self._closing: bool = False
         self._cleanup_mode: bool = False
         self._ready: bool = True
+        self._wakeup: Callable[[], None] | None = None
         # A lock keeps the snapshot and queue coherent across caller threads.
         self._lock: threading.RLock = threading.RLock()
+
+    def set_wakeup(self, wake: Callable[[], None] | None) -> None:
+        """Register the worker wake callback used for event-driven pumping."""
+        self._wakeup = wake
+
+    def release(self) -> None:
+        """Break handler/worker references when a handler is discarded."""
+        with self._lock:
+            self._wakeup = None
+            self._clear_input = None
+            self._interrupt_write = None
+            self._write = unavailable_write
+
+    def _signal_wake(self) -> None:
+        """Wake the worker after queue or completion state changed."""
+        wake = self._wakeup
+        if wake is not None:
+            wake()
 
     def begin_close(self) -> None:
         """Reject business and finish every accepted normal invocation."""
         with self._lock:
             self._closing = True
             self.set_connected(False, user_initiated=True)
+        self._signal_wake()
 
     def begin_cleanup(self) -> None:
         """Permit only the owner's bounded cleanup batch on the same queue."""
@@ -127,11 +156,13 @@ class CommandDispatcher(QObject):
             self._connected = True
             self._drain_until = 0
             self._ready = True
+        self._signal_wake()
 
     def set_ready(self, ready: bool) -> None:
         """Reserve the queue for initialization until identity is verified."""
         with self._lock:
             self._ready = ready
+        self._signal_wake()
 
     def set_connected(
         self,
@@ -178,6 +209,7 @@ class CommandDispatcher(QObject):
                             _params=params,
                             _context=context,
                         )
+        self._signal_wake()
 
     def set_clear_input(self, clear_input: Callable[[], None]) -> None:
         """Provide the transport's input-buffer drain action."""
@@ -220,6 +252,7 @@ class CommandDispatcher(QObject):
                     break
         if interrupt is not None:
             interrupt()
+        self._signal_wake()
 
     # Validation must distinguish spec, matched text, and raw text paths.
     # pylint: disable=too-many-branches
@@ -325,10 +358,12 @@ class CommandDispatcher(QObject):
             elif len(self._queue) >= self._runtime.queue_limit:
                 self._finish(pending, CommandStatus.BUSY)
             else:
-                self._queue.append(pending)
-                self._queue.sort(
-                    key=lambda item: (-item.priority, item.sequence)
+                insort(
+                    self._queue,
+                    pending,
+                    key=lambda item: (-item.priority, item.sequence),
                 )
+        self._signal_wake()
         return ticket
 
     def render_request(
@@ -350,9 +385,14 @@ class CommandDispatcher(QObject):
             spec.request.format_map(values), self._profile.terminator
         )
         CommandRegistry.validate_text(request)
-        return (request + self._profile.terminator).encode(
-            self._profile.encoding
-        )
+        try:
+            return (request + self._profile.terminator).encode(
+                self._profile.encoding
+            )
+        except UnicodeError as exc:
+            raise CommandError(
+                f"request cannot be encoded as {self._profile.encoding}: {exc}"
+            ) from exc
 
     def render_raw(self, text: str) -> bytes:
         """Retain the caller's text while adding exactly one terminator."""
@@ -361,7 +401,12 @@ class CommandDispatcher(QObject):
         if request.endswith(terminator):
             request = request[: -len(terminator)]
         CommandRegistry.validate_text(request.strip())
-        return (request + terminator).encode(self._profile.encoding)
+        try:
+            return (request + terminator).encode(self._profile.encoding)
+        except UnicodeError as exc:
+            raise CommandError(
+                f"command cannot be encoded as {self._profile.encoding}: {exc}"
+            ) from exc
 
     # Queue scheduling and three independent timeout kinds share one clock tick.
     # pylint: disable=too-many-branches
@@ -521,6 +566,13 @@ class CommandDispatcher(QObject):
     # Route in strict order: in-flight, stream, event, raw multi, unknown.
     # pylint: disable=too-many-branches,too-many-statements,too-many-return-statements
     def receive_frame(self, frame: bytes) -> None:
+        """Associate a complete frame and wake any waiting worker."""
+        try:
+            self.process_frame(frame)
+        finally:
+            self._signal_wake()
+
+    def process_frame(self, frame: bytes) -> None:
         """Associate a complete frame with an invocation or device event."""
         with self._lock:
             if not self._connected:
@@ -553,16 +605,16 @@ class CommandDispatcher(QObject):
                 if pending.byte_request is not None:
                     continue
                 assert spec is not None
-                if bool(spec.error_pattern) and re.fullmatch(
-                    spec.error_pattern, text
-                ):
+                if bool(spec.error_pattern) and _cached_pattern(
+                    spec.error_pattern
+                ).fullmatch(text):
                     pending.raw_frames.append(frame)
                     self._finish(
                         pending, CommandStatus.DEVICE_ERROR, error_message=text
                     )
                     return
                 if spec.mode is ResponseMode.MULTI and bool(spec.until):
-                    if re.fullmatch(spec.until, text):
+                    if _cached_pattern(spec.until).fullmatch(text):
                         pending.raw_frames.append(frame)
                         self._finish(
                             pending,
@@ -572,7 +624,9 @@ class CommandDispatcher(QObject):
                         return
                 if spec.pattern is None:
                     continue
-                matched, data = self.parse_command(spec, frame, pending)
+                matched, data = self.parse_command(
+                    spec, frame, pending, text=text
+                )
                 if pending.finished:
                     return
                 if not matched:
@@ -603,15 +657,17 @@ class CommandDispatcher(QObject):
                 assert spec is not None
                 if spec.pattern is None:
                     continue
-                if bool(spec.error_pattern) and re.fullmatch(
-                    spec.error_pattern, text
-                ):
+                if bool(spec.error_pattern) and _cached_pattern(
+                    spec.error_pattern
+                ).fullmatch(text):
                     pending.raw_frames.append(frame)
                     self._finish(
                         pending, CommandStatus.DEVICE_ERROR, error_message=text
                     )
                     return
-                matched, data = self.parse_command(spec, frame, pending)
+                matched, data = self.parse_command(
+                    spec, frame, pending, text=text
+                )
                 if pending.finished:
                     return
                 if matched:
@@ -685,6 +741,103 @@ class CommandDispatcher(QObject):
                 DeviceEvent(data=text, raw_frame=frame, timestamp=now)
             )
 
+    def next_wait_s(self, now: float) -> float | None:
+        """Return seconds until the next pump deadline, or None if idle."""
+        with self._lock:
+            delays: list[float] = []
+            if self._drain_until:
+                delays.append(max(0.0, self._drain_until - now))
+            interval = self._runtime.stream_emit_interval_ms / 1000
+            if self._events:
+                delays.append(
+                    max(0.0, self._last_event_emit_at + interval - now)
+                )
+            for pending in self._queue + self._inflight + self._streams:
+                ticket_delay = pending.ticket.deadline - now
+                if math.isfinite(ticket_delay):
+                    delays.append(max(0.0, ticket_delay))
+                request = pending.byte_request
+                if request is not None:
+                    if pending.started_at is None:
+                        if request.queue_timeout_s is not None:
+                            delays.append(
+                                max(
+                                    0.0,
+                                    pending.queued_at
+                                    + request.queue_timeout_s
+                                    - now,
+                                )
+                            )
+                    elif pending.protocol_started_at is not None:
+                        delays.append(
+                            max(
+                                0.0,
+                                pending.protocol_started_at
+                                + request.response_timeout_s
+                                - now,
+                            )
+                        )
+                        if (
+                            request.silence_s is not None
+                            and pending.last_frame_at is not None
+                        ):
+                            delays.append(
+                                max(
+                                    0.0,
+                                    pending.last_frame_at
+                                    + request.silence_s
+                                    - now,
+                                )
+                            )
+                    continue
+                spec = pending.spec
+                if pending.started_at is None or spec is None:
+                    continue
+                if (
+                    spec.total_timeout_s is not None
+                    and spec.total_timeout_s > 0
+                ):
+                    delays.append(
+                        max(
+                            0.0,
+                            pending.started_at + spec.total_timeout_s - now,
+                        )
+                    )
+                if (
+                    pending.first_frame_at is None
+                    and spec.mode is not ResponseMode.STREAM
+                ):
+                    delays.append(
+                        max(
+                            0.0,
+                            pending.started_at + pending.timeout_s - now,
+                        )
+                    )
+                if (
+                    spec.mode is ResponseMode.MULTI
+                    and pending.last_frame_at is not None
+                ):
+                    delays.append(
+                        max(
+                            0.0,
+                            pending.last_frame_at + spec.idle_timeout_s - now,
+                        )
+                    )
+            if (
+                self._connected
+                and self._queue
+                and not self._writing_pending
+                and self._last_write_at is not None
+            ):
+                remaining = (
+                    self._last_write_at
+                    + self._runtime.min_command_interval_s
+                    - now
+                )
+                if remaining > 0:
+                    delays.append(remaining)
+            return min(delays) if delays else None
+
     def flush_events(self) -> None:
         """Emit bounded queued events on the owner thread."""
         with self._lock:
@@ -716,10 +869,10 @@ class CommandDispatcher(QObject):
             if not request.accept(frame):
                 return False
             pending.raw_frames.append(frame)
+            pending.raw_bytes += max(1, len(frame))
             if (
                 len(pending.raw_frames) > request.max_frames
-                or sum(max(1, len(item)) for item in pending.raw_frames)
-                > request.max_response_bytes
+                or pending.raw_bytes > request.max_response_bytes
             ):
                 raise CommandError(
                     "byte response collection exceeded its limit"
@@ -775,24 +928,30 @@ class CommandDispatcher(QObject):
                     )
 
     def parse_command(
-        self, spec: CommandSpec, frame: bytes, pending: PendingCommand
+        self,
+        spec: CommandSpec,
+        frame: bytes,
+        pending: PendingCommand,
+        *,
+        text: str | None = None,
     ) -> tuple[bool, Any]:
         """Check correlation keys and turn parser errors into results."""
-        text = frame.decode(self._profile.encoding, errors="replace")
+        if text is None:
+            text = frame.decode(self._profile.encoding, errors="replace")
         if spec.pattern is None:
             return (
                 (True, text)
                 if spec.mode is ResponseMode.STREAM
                 else (False, None)
             )
-        match = re.fullmatch(spec.pattern, text)
+        match = _cached_pattern(spec.pattern).fullmatch(text)
         if match is None:
             return False, None
         for key, value in match.groupdict().items():
             if key in pending.params and str(pending.params[key]) != value:
                 return False, None
         try:
-            return ResponseParser.match(spec, text)
+            return ResponseParser.convert(spec, text, match)
         except CommandError as exc:
             pending.raw_frames.append(frame)
             self._finish(

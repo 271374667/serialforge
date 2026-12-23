@@ -1495,7 +1495,7 @@
     "serialforge.advanced.HandlerStats": {
       "overloads": {},
       "methods": {
-        "__init__": "(self, srtt_s: 'float | None' = None, rttvar_s: 'float | None' = None, poll_interval_s: 'float | None' = None, rto_s: 'float | None' = None, dropped_events: 'int' = 0, dropped_traffic_lines: 'int' = 0, dropped_background_errors: 'int' = 0, framing_errors: 'int' = 0, dropped_frames: 'int' = 0, rejected_commands: 'int' = 0) -> None"
+        "__init__": "(self, srtt_s: 'float | None' = None, rttvar_s: 'float | None' = None, poll_interval_s: 'float | None' = None, rto_s: 'float | None' = None, dropped_events: 'int' = 0, dropped_traffic_lines: 'int' = 0, dropped_background_errors: 'int' = 0, framing_errors: 'int' = 0, dropped_frames: 'int' = 0, rejected_commands: 'int' = 0, dropped_received: 'int' = 0) -> None"
       },
       "properties": {},
       "signals": {},
@@ -1547,6 +1547,11 @@
         },
         {
           "name": "rejected_commands",
+          "type": "int",
+          "kw_only": false
+        },
+        {
+          "name": "dropped_received",
           "type": "int",
           "kw_only": false
         }

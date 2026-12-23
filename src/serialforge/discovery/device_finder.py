@@ -262,7 +262,7 @@ class DeviceFinder(QObject):
                 ):
                     try:
                         device = future.result()
-                    except (OSError, RuntimeError) as exc:
+                    except Exception as exc:  # pylint: disable=broad-exception-caught
                         # Keep probing the remaining ports after one fails.
                         if LOG_ENABLED:
                             logger.debug("device probe worker failed: {}", exc)

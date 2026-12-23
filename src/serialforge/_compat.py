@@ -10,10 +10,12 @@ library objects unchanged.
 from __future__ import annotations
 
 import sys
+import weakref
+from collections.abc import Callable
 from enum import Enum
 from typing import TYPE_CHECKING, TypeVar
 
-__all__ = ["Self", "StrEnum"]
+__all__ = ["Self", "StrEnum", "weak_callback"]
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -41,3 +43,19 @@ else:
         # ty: ignore[missing-override-decorator] -- 3.10 has no typing.override.
         def __format__(self, format_spec: str) -> str:
             return str.__format__(str(self), format_spec)
+
+
+def weak_callback(method: Callable[[], None]) -> Callable[[], None]:
+    """Wrap a bound no-argument method with a weak object reference.
+
+    Qt signals hold callables strongly; using this wrapper keeps long-lived
+    application hooks from pinning transient handlers, loggers or facades.
+    """
+    reference = weakref.WeakMethod(method)
+
+    def invoke() -> None:
+        target = reference()
+        if target is not None:
+            target()
+
+    return invoke

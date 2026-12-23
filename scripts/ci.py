@@ -168,10 +168,14 @@ def smoke(wheel: Path, version: str, binding: str = "pyside6") -> None:
             cwd=directory,
             env=env,
         )
-        test_requirements = ["pytest", "pytest-qt", "pytest-xdist>=3.8.0"]
+        test_requirements = [
+            locked_requirement("pytest"),
+            locked_requirement("pytest-qt"),
+            locked_requirement("pytest-xdist"),
+        ]
         if version_tuple(version) < (3, 11):
             # Python 3.10 has no tomllib; only the release-tool tests read it.
-            test_requirements.append("tomli>=2.0.1")
+            test_requirements.append(locked_requirement("tomli"))
         test_command = [*prefix]
         for requirement in test_requirements:
             test_command.extend(["--with", requirement])
@@ -241,6 +245,14 @@ def development_constraints() -> list[str]:
             )
         constraints.append(requirement)
     return constraints
+
+
+def locked_requirement(name: str) -> str:
+    """Return the locked development requirement for one test tool."""
+    for requirement in development_constraints():
+        if requirement.startswith(f"{name}=="):
+            return requirement
+    return name
 
 
 def lowest() -> None:

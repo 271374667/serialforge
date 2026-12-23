@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-import re
 import threading
 import time
 from dataclasses import replace
@@ -32,19 +31,30 @@ from serialforge.enums import (
 )
 from serialforge.errors import PortNotFoundError, SerialForgeError
 from serialforge.message import Message
-from serialforge.models import CommandResult, CommandSpec, DeviceInfo
+from serialforge.models import (
+    CommandResult,
+    CommandSpec,
+    DeviceInfo,
+    _cached_pattern,
+)
 from serialforge.protocols import TransportProtocol
 
 # pylint: disable=no-name-in-module
 from serialforge.qt_core import Qt, QThread
-from serialforge.settings import LOG_ENABLED
+from serialforge.settings import (
+    CLOSE_IO_RETRY_INTERVAL_S,
+    CLOSE_IO_RETRY_LIMIT_S,
+    LOG_ENABLED,
+    WORKER_IDLE_POLL_S,
+)
 from serialforge.transport import BackendSwitch, PortOptions, PortRegistry
 
 # The worker coordinates the facade's private state across Qt threads.
 # pylint: disable=protected-access,too-many-instance-attributes
 # One existing worker owns opening, recovery and cleanup; state must remain
 # shared. Driver/plugin exceptions at thread boundaries are always reported.
-# pylint: disable=too-many-public-methods,too-many-branches,broad-exception-caught
+# pylint: disable=too-many-public-methods,too-many-branches
+# pylint: disable=too-many-statements,broad-exception-caught
 
 if TYPE_CHECKING:
     from serialforge.connection.handler_core import HandlerCore
@@ -62,6 +72,7 @@ class ConnectionWorker(QThread):
         self._runtime: RuntimeConfig = runtime
         self._target: DeviceInfo | None = target
         self._stop: threading.Event = threading.Event()
+        self._wake: threading.Event = threading.Event()
         self._io_failed: threading.Event = threading.Event()
         self._transport: TransportProtocol | None = None
         self._reader: ReadThread | None = None
@@ -87,6 +98,7 @@ class ConnectionWorker(QThread):
         self._open_resources: list[threading.Event] = []
         self._lease: object | None = None
         self._probe_resources: list[threading.Event] = []
+        handler._dispatcher.set_wakeup(self._wake.set)
 
     @property
     def resources_released(self) -> bool:
@@ -111,7 +123,12 @@ class ConnectionWorker(QThread):
         finder = self._finder
         if finder is not None:
             finder.cancel()
+        self._wake.set()
         self.cancel_close_io()
+
+    def wake(self) -> None:
+        """Wake an idle pump loop after external input or failure."""
+        self._wake.set()
 
     def cancel_close_io(self) -> None:
         """Repeat normal-I/O cancellation without poisoning cleanup writes."""
@@ -141,6 +158,7 @@ class ConnectionWorker(QThread):
         """Stop reads, writes, retries, and future command pumping."""
         self._stop.set()
         self._close_requested.set()
+        self._wake.set()
         finder = self._finder
         if finder is not None:
             try:
@@ -150,9 +168,7 @@ class ConnectionWorker(QThread):
         self._stop_reader()
         self._cancel_transport_io(read=True, write=True)
 
-    def _record_cancel_error(
-        self, action: str, error: BaseException
-    ) -> None:
+    def _record_cancel_error(self, action: str, error: BaseException) -> None:
         """Retain one shutdown failure without aborting the close sequence."""
         if not self.cleanup_error:
             self.cleanup_error = f"{action}: {error}"
@@ -189,7 +205,7 @@ class ConnectionWorker(QThread):
         """Wait without Qt events until ready or startup cleanup finishes."""
         self._connection_completed.wait()
         if self._connection_error is not None:
-            self.wait()
+            self.wait(5000)
             raise self._connection_error
 
     def finish_startup(self) -> None:
@@ -228,7 +244,9 @@ class ConnectionWorker(QThread):
         try:
             self.close_transport()
             self._handler._traffic.end_connection()
-            if self._stop.is_set() or self._close_requested.is_set():
+            if (
+                self._stop.is_set() or self._close_requested.is_set()
+            ) and self.resources_released:
                 self._handler._transition(ConnectionState.DISCONNECTED)
         finally:
             self.finish_startup()
@@ -503,13 +521,20 @@ class ConnectionWorker(QThread):
                 ready.set()
             if discard:
                 if opened:
+                    deadline = time.monotonic() + CLOSE_IO_RETRY_LIMIT_S
                     while True:
                         try:
                             opened[0].close()
                             break
                         except (OSError, RuntimeError) as exc:
                             self.cleanup_error = f"late open reclamation: {exc}"
-                            time.sleep(0.02)
+                            if time.monotonic() >= deadline:
+                                self._record_cancel_error(
+                                    "late open reclamation",
+                                    TimeoutError("close retry limit reached"),
+                                )
+                                return
+                            time.sleep(CLOSE_IO_RETRY_INTERVAL_S)
                 PortRegistry.release(device.port, lease)
             finished.set()
 
@@ -606,17 +631,26 @@ class ConnectionWorker(QThread):
             and not self._close_requested.is_set()
             and not self._reader_failed()
         ):
+            self._wake.clear()
             self._handler._dispatcher.pump()
             self._handler._traffic.flush_stream_traffic()
+            now = time.monotonic()
             if (
                 profile.heartbeat_s is not None
-                and time.monotonic() - last_heartbeat >= profile.heartbeat_s
+                and now - last_heartbeat >= profile.heartbeat_s
             ):
                 if not self.check_heartbeat():
                     self._io_failed.set()
                     break
                 last_heartbeat = time.monotonic()
-            self._close_requested.wait(0.005)
+            if self._reader_failed():
+                break
+            timeout = self.wait_timeout_s(
+                time.monotonic(),
+                heartbeat_s=profile.heartbeat_s,
+                last_heartbeat=last_heartbeat,
+            )
+            self._wake.wait(timeout)
         if (
             not self._stop.is_set()
             and not self._close_requested.is_set()
@@ -634,14 +668,31 @@ class ConnectionWorker(QThread):
             reader is not None and reader.failure is not None
         )
 
+    def wait_timeout_s(
+        self,
+        now: float,
+        *,
+        heartbeat_s: float | None,
+        last_heartbeat: float,
+    ) -> float:
+        """Bound idle waiting by dispatcher deadlines, heartbeat and a cap."""
+        delay = self._handler._dispatcher.next_wait_s(now)
+        timeout = (
+            WORKER_IDLE_POLL_S
+            if delay is None
+            else min(max(0.0, delay), WORKER_IDLE_POLL_S)
+        )
+        if heartbeat_s is not None:
+            timeout = min(timeout, max(0.0, last_heartbeat + heartbeat_s - now))
+        return timeout
+
     def _run_command(self, item: CommandSpec | str) -> CommandResult | None:
         """Wait for one internal command while reads continue independently."""
-        completed = threading.Event()
         received: list[CommandResult] = []
 
         def on_finished(result: CommandResult) -> None:
             received.append(result)
-            completed.set()
+            self._wake.set()
 
         dispatcher = self._handler._dispatcher
         dispatcher.command_finished.connect(
@@ -664,9 +715,15 @@ class ConnectionWorker(QThread):
                         return result
                 if self._reader_failed():
                     break
-                completed.clear()
+                self._wake.clear()
                 dispatcher.pump()
-                completed.wait(0.005)
+                delay = dispatcher.next_wait_s(time.monotonic())
+                timeout = (
+                    WORKER_IDLE_POLL_S
+                    if delay is None
+                    else min(max(0.0, delay), WORKER_IDLE_POLL_S)
+                )
+                self._wake.wait(timeout)
             return None
         finally:
             dispatcher.command_finished.disconnect(on_finished)
@@ -711,7 +768,7 @@ class ConnectionWorker(QThread):
         if response == probe.request.strip():
             return False
         if isinstance(probe.expect, str):
-            return re.fullmatch(probe.expect, response) is not None
+            return _cached_pattern(probe.expect).fullmatch(response) is not None
         return bool(probe.expect(response))
 
     def close_transport(self) -> None:
@@ -734,11 +791,19 @@ class ConnectionWorker(QThread):
             self._stop_reader()
             # A public close may time out, but the worker retains the live
             # reader and lease until the driver actually releases its I/O.
+            deadline = time.monotonic() + CLOSE_IO_RETRY_LIMIT_S
             while not reader.wait(20):
                 self._stop_reader()
+                if time.monotonic() >= deadline:
+                    self._record_cancel_error(
+                        "reader join",
+                        TimeoutError("reader did not stop within retry limit"),
+                    )
+                    return
             self._reader = None
         transport = self._transport
         if transport is not None:
+            deadline = time.monotonic() + CLOSE_IO_RETRY_LIMIT_S
             while True:
                 try:
                     transport.close()
@@ -747,7 +812,13 @@ class ConnectionWorker(QThread):
                     if not self.cleanup_error:
                         self.cleanup_error = str(exc)
                         self._handler._report_error(exc)
-                    time.sleep(0.02)
+                    if time.monotonic() >= deadline:
+                        self._record_cancel_error(
+                            "transport close",
+                            TimeoutError("close retry limit reached"),
+                        )
+                        return
+                    time.sleep(CLOSE_IO_RETRY_INTERVAL_S)
             self._transport = None
         port = self._port
         self._port = None
@@ -830,8 +901,15 @@ class ConnectionWorker(QThread):
             ):
                 if self._reader_failed():
                     break
+                self._wake.clear()
                 dispatcher.pump()
-                time.sleep(0.002)
+                now = time.monotonic()
+                remaining = self._cleanup_deadline - now
+                if remaining <= 0:
+                    break
+                delay = dispatcher.next_wait_s(now)
+                timeout = remaining if delay is None else min(remaining, delay)
+                self._wake.wait(min(max(0.0, timeout), WORKER_IDLE_POLL_S))
         except Exception as exc:
             self.cleanup_error = f"cleanup failed: {exc}"
             self._handler._report_error(exc)

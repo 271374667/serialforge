@@ -40,6 +40,7 @@ class Spec(CommandSpec, Generic[T]):
     -1 disable optional rules. Registered instances are retained by identity.
     MULTI completion defaults to LEGACY. STRICT requires count/until to be
     met; IDLE ends successfully on silence without a count or end marker.
+    Patterns and parsers run on the receive thread and must stay bounded.
     """
 
     role: SpecRole = SpecRole.COMMAND

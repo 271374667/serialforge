@@ -8,6 +8,7 @@ from typing import Any
 from serialforge.models import DeviceInfo, DeviceProfile
 from serialforge.protocols import PortBackend
 from serialforge.transport import BackendSwitch, PortRegistry
+from serialforge.transport.port_registry import normalize_port
 
 # Descriptor access stays duck-typed at this backend adaptation boundary.
 
@@ -86,7 +87,9 @@ class PortScanner:
                 and (vid, pid) not in allowed
             ):
                 continue
-            if port is not None and name.upper() != port.upper():
+            if port is not None and normalize_port(name) != normalize_port(
+                port
+            ):
                 continue
             if PortRegistry.is_owned(name):
                 continue

@@ -52,7 +52,13 @@ class ReadThread(QThread):
         try:
             while not self._stop.is_set():
                 poll = self._handler._dispatcher.stats().poll_interval_s or 0.05
-                chunk = self._transport.read(1, min(poll, 0.05))
+                flush_interval = self._splitter.periodic_flush_interval_s()
+                timeout = (
+                    poll
+                    if flush_interval is None
+                    else min(poll, flush_interval)
+                )
+                chunk = self._transport.read(1, timeout)
                 if chunk:
                     self._handler.raw_received.emit(chunk)
                 if self._stop.is_set():
@@ -89,6 +95,7 @@ class ReadThread(QThread):
                 )
                 if isinstance(self.failure, FramingError):
                     self._handler._framing_failed(self.failure)
+                self._handler.wake_worker()
 
 
 __all__ = ["ReadThread"]

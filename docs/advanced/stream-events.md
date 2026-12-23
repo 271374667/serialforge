@@ -143,7 +143,7 @@ Qt 的主线程虽然很强，但如果每秒钟被塞进几百个绘制事件�
 - 回调收到数据后，只负责往一个 Python `deque`（双端队列）或者数组里压数据，不碰界面；
 - 启动一个 30ms 触发一次（约 30 FPS）的 `QTimer`，每次定时器跳动时，从队列里取出这一批数据统一刷新图表。
 
-批量刷新能减少绘制开销。底层事件缓存仍受 `RuntimeConfig.event_queue_high_water` 限制，溢出计入 `forge.stats().dropped_events`；声明信号不新增无损队列或背压保证，持续高频数据需要按实际吞吐验证。
+批量刷新能减少绘制开销。底层事件缓存和主线程事件批次都受 `RuntimeConfig.event_queue_high_water` 限制，溢出计入 `forge.stats().dropped_events`；声明信号不新增无损队列或背压保证，持续高频数据需要按实际吞吐验证。
 
 可运行的无硬件示例见[完整示例](examples.md)，其中 `async_callbacks.py` 同时展示成功闭包、结构化流帧和主动上报。
 

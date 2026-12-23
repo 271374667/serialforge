@@ -1,5 +1,16 @@
 # Changelog
 
+## 未发布（可靠性审查修复，2026-12-23）
+
+- 解析异常边界：应用 `parser` 抛出非 `ValueError`/`TypeError` 异常或数据类注解无法解析时，调用以 `PARSE_ERROR` 结束并保留原始帧，不再杀掉接收线程触发重连；事件 parser 异常同样隔离。
+- 生命周期与资源：替换旧 `HandlerCore` 时通过 `release()` 解绑信号和 `aboutToQuit` 弱钩子并关闭日志对象，修复重连累积旧 core/traffic/manager 的问题。
+- 有界关闭：worker 读线程 join、transport close、迟到 open 清理和探测句柄回收按 `CLOSE_IO_RETRY_LIMIT_S` 重试，超限保留真实资源与租约且不伪报 `DISCONNECTED`；`SerialForge.disconnect()` 的异步等待增加上限，修复扫描启动与断开的竞态。
+- 线程与性能：worker 改为 dispatcher deadline + wake event 驱动并保留 50ms 空闲兜底；`CommandCall` 期限由共享 `DeadlineScheduler` 执行；读轮询恢复完整 `poll_max_s` 自适应；缓存正则/类型提示，分帧器改用游标，减少重复解码/匹配与字节累加。
+- 主线程背压：`received` 和声明事件通知改为有界批量队列（`event_queue_high_water`），丢弃计入新增 `HandlerStats.dropped_received` 或 `dropped_events`；同步 API 快照与文档。
+- 安全与校验：端口租约/扫描/cache 统一归一化 Windows 端口名；`FramingConfig.checksum` 非 `NONE` 构造期拒绝；补齐 `DELIMITED`、`DeviceProfile`、连接列表、编码等校验；探测谓词异常仅跳过候选；日志目录 `app_name` 防路径穿越并对 port/annotation 转义；CRC16 改用查表与 `binascii.crc_hqx`。
+- 工程与验证：CI 冒烟测试工具固定为锁文件版本；新增 `tests/test_reliability_fixes.py` 回归覆盖；内部架构、知识 0018、任务 0016 与公开接收/错误/API 文档同步。
+- 验证：软件全量 `uv run pytest` 通过（未启用硬件）；新增回归在 PySide6/PyQt5/PyQt6 通过；本次修改文件 Ruff、格式、ty 通过；Windows 真机矩阵未验证。
+
 ## 1.12.4 - 2026-12-14
 
 - 修复 Windows 上 `SerialForge.disconnect()` 可能抛 `TypeError: byref() argument must be a ctypes instance, not 'NoneType'` 的缺陷：`SerialTransport` 现在跟踪在途读写，只对确实挂起的 pyserial 操作调用 `cancel_read()` / `cancel_write()`，并且仅把竞态下已无 pending overlapped I/O 的 `TypeError` 视为无害兜底。

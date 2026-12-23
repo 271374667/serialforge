@@ -15,6 +15,7 @@ from serialforge.models import DeviceInfo
 # pylint: disable=no-name-in-module
 from serialforge.qt_core import QStandardPaths
 from serialforge.settings import LOG_ENABLED
+from serialforge.transport.port_registry import normalize_port
 
 
 class BaudCache:
@@ -56,7 +57,7 @@ class BaudCache:
             return f"{prefix}:serial:{device.serial_number}"
         if device.location:
             return f"{prefix}:location:{device.location}"
-        return f"port:{device.port.upper()}"
+        return f"port:{normalize_port(device.port)}"
 
     def get(self, device: DeviceInfo) -> int | None:
         """Return a remembered baudrate for this identity, if any."""

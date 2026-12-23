@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, TextIO
 from loguru import logger
 
 # pylint: enable=no-name-in-module
+from serialforge._compat import weak_callback
 from serialforge.models import LogConfig
 
 # PySide6 exposes these C++ types through generated bindings, which pylint
@@ -119,11 +120,14 @@ class LogFileManager:
         self._traffic_limit_reached: bool = False
         self._limit_notice_written: bool = False
         self._application: QCoreApplication | None = None
+        self._quit_callback: Callable[[], None] | None = None
         self._closed: bool = False
         self._lock: RLockType = RLock()
         application = QCoreApplication.instance()
         if application is not None:
-            application.aboutToQuit.connect(self.close)
+            callback = weak_callback(self.close)
+            self._quit_callback = callback
+            application.aboutToQuit.connect(callback)
             self._application = application
 
     @property
@@ -204,12 +208,19 @@ class LogFileManager:
             self._path = None
             self._closed = True
             application = self._application
+            callback = self._quit_callback
             if (
                 application is not None
+                and callback is not None
                 and application is QCoreApplication.instance()
             ):
-                application.aboutToQuit.disconnect(self.close)
+                try:
+                    application.aboutToQuit.disconnect(callback)
+                except (RuntimeError, TypeError):
+                    pass
             self._application = None
+            self._quit_callback = None
+            self._on_error = LogFileManager._ignore_error
 
     def _start_sink_if_enabled(self) -> None:
         """Create or reopen the active file when both switches are on."""

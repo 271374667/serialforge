@@ -48,10 +48,12 @@ def check_errors(self) -> 'None': ...
 
 | 信号 | 参数 | 用途 |
 | --- | --- | --- |
-| `received` | `Message[Any]` | 非空原始接收数据；默认 LINE 保留完整行尾 |
+| `received` | `Message[Any]` | 非空原始接收数据；默认 LINE 保留完整行尾；主线程批量队列有界，丢弃计入 `stats().dropped_received` |
 | `raw_sent` | `bytes` | 驱动确认接受的字节；不代表设备确认，部分写入可能分次发出 |
 | `connection_state_changed` | `ConnectionState` | 连接状态变化 |
 | `frames_received` | `tuple[bytes, ...]` | 主线程完整帧批次，含空帧；队列有界，丢弃计入 `stats().dropped_frames` |
+
+`Spec.received` 与事件通知的主线程批次同样受 `event_queue_high_water` 限制；批次溢出时丢弃最旧消息并计入 `stats().dropped_events`。
 
 ## DeviceModel
 

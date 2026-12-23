@@ -270,8 +270,10 @@ class TrafficLogger(QObject):
         text = data.decode(self._encoding, errors="replace").translate(
             _TEXT_ESCAPE_TABLE
         )
+        safe_port = port.translate(_TEXT_ESCAPE_TABLE)
+        safe_annotation = annotation.translate(_TEXT_ESCAPE_TABLE)
         return (
-            f"{time_text} | {direction} | {port} | {annotation} | "
+            f"{time_text} | {direction} | {safe_port} | {safe_annotation} | "
             f"{hex_text} | {text}"
         )
 

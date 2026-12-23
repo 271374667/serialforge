@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import codecs
+import math
 import re
 import string
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -72,10 +74,16 @@ def _is_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+@lru_cache(maxsize=512)
+def _cached_pattern(value: str) -> re.Pattern[str]:
+    """Compile and cache a validated response pattern for match hot paths."""
+    return re.compile(value)
+
+
 def _compiled_pattern(value: str, field_name: str) -> re.Pattern[str]:
     """Compile a regular expression and reject unnamed capture groups."""
     try:
-        compiled = re.compile(value)
+        compiled = _cached_pattern(value)
     except re.error as exc:
         raise CommandError(f"invalid {field_name}: {exc}") from exc
     unnamed = compiled.groups - len(compiled.groupindex)
@@ -173,6 +181,9 @@ class CommandSpec:
 
     Note:
         Frozen with identity equality: register and reuse this exact object.
+        ``pattern``, ``error_pattern``, ``until`` and ``parser`` run on the
+        receive thread; keep them fast, pure and free of catastrophic
+        backtracking. Python's ``re`` has no built-in match timeout.
         See examples/simple/first_command.py for an executable declaration
         and send workflow.
 
@@ -375,29 +386,49 @@ class DeviceProfile:
     framing: FramingConfig | None = None
     runtime: RuntimeConfig | None = None
 
-    # pylint: disable=too-many-branches
+    # pylint: disable=too-many-branches,too-many-statements
     def __post_init__(self) -> None:
         """Validate device identity, probe and default transport settings."""
-        pairs = tuple(self.vid_pid or ())
+        # Imports stay local to keep the definition layer cycle-free.
+        # pylint: disable=import-outside-toplevel
+        from serialforge.advanced import (
+            FramingConfig,
+            ProbeSpec,
+            RuntimeConfig,
+            SerialConfig,
+        )
+
+        try:
+            pairs = tuple(self.vid_pid or ())
+        except TypeError as exc:
+            raise ConfigError("vid_pid must be a sequence of pairs") from exc
         for pair in pairs:
-            if len(pair) != 2 or any(
-                not _is_integer(value) or not 0 <= value <= 0xFFFF
-                for value in pair
-            ):
+            try:
+                valid_pair = len(pair) == 2 and all(
+                    _is_integer(value) and 0 <= value <= 0xFFFF
+                    for value in pair
+                )
+            except TypeError as exc:
+                raise ConfigError(
+                    "vid_pid values must be integer pairs in 0..65535"
+                ) from exc
+            if not valid_pair:
                 raise ConfigError(
                     "vid_pid values must be integer pairs in 0..65535"
                 )
-        rates = tuple(self.baudrates)
+        try:
+            rates = tuple(self.baudrates)
+        except TypeError as exc:
+            raise ConfigError(
+                "baudrates must contain unique positive integers"
+            ) from exc
         if not rates or any(
             not _is_integer(rate) or rate <= 0 for rate in rates
         ):
             raise ConfigError("baudrates must contain unique positive integers")
         if len(set(rates)) != len(rates):
             raise ConfigError("baudrates must not contain duplicates")
-        if (
-            not isinstance(self.probe, CommandSpec)
-            and type(self.probe).__name__ != "ProbeSpec"
-        ):
+        if not isinstance(self.probe, (CommandSpec, ProbeSpec)):
             raise ConfigError("probe must be CommandSpec or advanced.ProbeSpec")
         if isinstance(self.probe, CommandSpec):
             if self.probe.placeholders:
@@ -409,17 +440,36 @@ class DeviceProfile:
                 raise ConfigError(
                     "probe command must be a SINGLE command with pattern"
                 )
-            pattern = re.compile(self.probe.pattern)
+            pattern = _cached_pattern(self.probe.pattern)
             if pattern.fullmatch(_normalise_text(self.probe.request)):
                 raise ConfigError("probe pattern must not match its request")
-        if not self.terminator:
+        if not isinstance(self.terminator, str) or not self.terminator:
             raise ConfigError("terminator must not be empty")
+        if not isinstance(self.encoding, str):
+            raise ConfigError("encoding must be a string")
         try:
             codecs.lookup(self.encoding)
         except LookupError as exc:
             raise ConfigError(f"unknown encoding: {self.encoding}") from exc
-        if self.heartbeat_s is not None and self.heartbeat_s <= 0:
-            raise ConfigError("heartbeat_s must be positive")
+        if self.heartbeat_s is not None:
+            if (
+                type(self.heartbeat_s) not in (int, float)
+                or not math.isfinite(self.heartbeat_s)
+                or self.heartbeat_s <= 0
+            ):
+                raise ConfigError("heartbeat_s must be positive")
+        if self.serial is not None and not isinstance(
+            self.serial, SerialConfig
+        ):
+            raise ConfigError("serial must be SerialConfig or None")
+        if self.framing is not None and not isinstance(
+            self.framing, FramingConfig
+        ):
+            raise ConfigError("framing must be FramingConfig or None")
+        if self.runtime is not None and not isinstance(
+            self.runtime, RuntimeConfig
+        ):
+            raise ConfigError("runtime must be RuntimeConfig or None")
         if self.serial is None:
             object.__setattr__(self, "serial", _default_serial_config())
         if self.runtime is None:
@@ -466,8 +516,20 @@ class LogConfig:
             raise ConfigError("max_files must be positive")
         if self.max_file_bytes <= 0:
             raise ConfigError("max_file_bytes must be positive")
-        if self.app_name is not None and not self.app_name.strip():
-            raise ConfigError("app_name must not be empty")
+        if self.app_name is not None:
+            if not isinstance(self.app_name, str) or not self.app_name.strip():
+                raise ConfigError("app_name must not be empty")
+            if (
+                any(sep in self.app_name for sep in ("/", "\\"))
+                or self.app_name in {".", ".."}
+                or any(
+                    ord(char) < 32 or char in '<>:"|?*'
+                    for char in self.app_name
+                )
+            ):
+                raise ConfigError(
+                    "app_name must be a single safe path component"
+                )
 
 
 # Discovery metadata is intentionally represented as one immutable record.

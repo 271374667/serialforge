@@ -12,6 +12,7 @@ from typing import Generic, TypeVar
 
 from serialforge._compat import Self
 from serialforge.advanced import CommandTicket
+from serialforge.connection.deadline_scheduler import DeadlineScheduler
 from serialforge.enums import CommandStatus, MessageCategory, SendRoute
 from serialforge.errors import (
     CommandBusyError,
@@ -78,19 +79,16 @@ class CommandCall(CommandTicket, Generic[T]):
         self._callbacks_disabled: bool = False
         self._expired: bool = False
         self._done_event: threading.Event = threading.Event()
-        self._timer: threading.Timer | None = None
+        self._timer_token: int | None = None
 
     def _start_timer(self) -> None:
         """Start cleanup only after the dispatcher has accepted the ticket."""
         with self._lock:
             if self._exception is not None or self._callbacks_disabled:
                 return
-            timer = threading.Timer(
-                max(0, self.deadline - time.monotonic()), self._expire
+            self._timer_token = DeadlineScheduler.shared().schedule(
+                self.deadline, self._expire
             )
-            timer.daemon = True
-            self._timer = timer
-            timer.start()
 
     def _expire(self) -> None:
         """Expire callbacks independently of Qt event processing."""
@@ -141,8 +139,9 @@ class CommandCall(CommandTicket, Generic[T]):
             if not message.ok:
                 self._exception = _ERRORS[message.status](message, result.cause)
                 self._callbacks.clear()
-                if self._timer is not None:
-                    self._timer.cancel()
+                if self._timer_token is not None:
+                    DeadlineScheduler.shared().cancel(self._timer_token)
+                    self._timer_token = None
             self._done_event.set()
         if message.ok:
             if notification is not None:
@@ -240,8 +239,9 @@ class CommandCall(CommandTicket, Generic[T]):
             self._cancelled = True
             self._callbacks_disabled = True
             self._callbacks.clear()
-            if self._timer is not None:
-                self._timer.cancel()
+            if self._timer_token is not None:
+                DeadlineScheduler.shared().cancel(self._timer_token)
+                self._timer_token = None
         self._cancel_action(self, CommandStatus.CANCELLED)
 
     @property

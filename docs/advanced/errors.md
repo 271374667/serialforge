@@ -77,7 +77,7 @@ except CommandExecutionError as error:
 
 也可以在 `call.done` 后用 `terminal_result()`，它会返回同一份终态消息而不重抛执行错误。空值成功可以是 `data=[b""]`；完全无响应则没有原始帧。插件报告半帧超时时，`RecoverableFramingError.raw_data` 中的残片会保留到当前字节调用的失败结果里。
 
-`RecoverableFramingError` 表示应用插件已经重同步，接收可以继续；其他插件异常包装为 `FramingError`，结束该传输会话并按恢复策略处理。它们还会进入后台错误入口，便于发现不是某次调用独有的问题。`framing_errors`、`dropped_frames`、`rejected_commands` 三个统计分别记录分帧错误、完整帧观察队列丢弃和 BUSY 拒绝；有计数，就不必只靠猜。
+`RecoverableFramingError` 表示应用插件已经重同步，接收可以继续；其他插件异常包装为 `FramingError`，结束该传输会话并按恢复策略处理。它们还会进入后台错误入口，便于发现不是某次调用独有的问题。`framing_errors`、`dropped_frames`、`dropped_received`、`dropped_events`、`rejected_commands` 分别记录分帧错误、完整帧观察队列丢弃、原始接收批次丢弃、事件批次丢弃和 BUSY 拒绝；有计数，就不必只靠猜。
 
 关闭失败另看 `message.data[0]` 中的 `CloseReport`：`released=True` 说明资源已释放，但可能仍有清理命令失败；`released=False` 表示资源仍在回收，应用应保留门面。完整流程见[字节协议与安全收尾](byte-protocols.md#controlled-close)。
 
